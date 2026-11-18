@@ -179,7 +179,7 @@ endif
 KBUILD_DTBS	:= dtbs
 
 ifeq ($(CONFIG_BUILD_ARM64_DT_OVERLAY),y)
-export DTC_FLAGS := -@
+export DTC_FLAGS := -@ -H epapr
 endif
 
 all:	$(KBUILD_DTBS) $(KBUILD_TARGET)
