@@ -5,6 +5,14 @@
  * Written by Martin Mares <mj@atrey.karlin.mff.cuni.cz>
  */
 
+/*
+ * RTIC's page-aligned .bss.rtic region (selinux_state) opens the regular
+ * .bss, so it is cleared at boot and stays inside [_text, _end). A second
+ * .bss statement after the debug sections ends up out of ADRP range with
+ * GNU ld 2.42.
+ */
+#define BSS_FIRST_SECTIONS	RTIC_BSS
+
 #include <asm-generic/vmlinux.lds.h>
 #include <asm/cache.h>
 #include <asm/kernel-pgtable.h>
@@ -253,10 +261,6 @@ SECTIONS
 	STABS_DEBUG
 
 	HEAD_SYMBOLS
-
-	.bss : {			/* bss segment		*/
-         RTIC_BSS
-	}
 }
 
 /*
