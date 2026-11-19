@@ -635,7 +635,11 @@ int goodix_i2c_write_trans(struct goodix_ts_device *dev, unsigned int reg,
 	struct i2c_client *client = to_i2c_client(dev->dev);
 	unsigned int pos = 0, transfer_length = 0;
 	unsigned int address = reg;
-	unsigned char put_buf[64];
+	/*
+	 * geni-i2c sends messages of more than 32 bytes by DMA, which cannot
+	 * map a vmapped stack: longer messages are built in kmalloc() memory.
+	 */
+	unsigned char put_buf[32];
 	int retry, r = 0;
 	struct i2c_msg msg = {
 		.addr = client->addr,
@@ -843,7 +847,8 @@ int goodix_i2c_write_trans_once(struct goodix_ts_device *dev, unsigned int reg,
 	struct i2c_client *client = to_i2c_client(dev->dev);
 	unsigned int pos = 0, transfer_length = 0;
 	unsigned int address = reg;
-	unsigned char put_buf[64];
+	/* no DMA from the stack: see goodix_i2c_write_trans() */
+	unsigned char put_buf[32];
 	struct i2c_msg msg = {
 		.addr = client->addr,
 		.flags = !I2C_M_RD,
