@@ -833,9 +833,14 @@ static DEVICE_ATTR(finger_irq, S_IRUSR, fpc_finger_irq_status_get, NULL);
 /*report finger detect irq to fingerprints HAL layer*/
 int fpc_finger_irq_handler(uint8_t value)
 {
+	struct fpc1020_data *fpc1020 = READ_ONCE(fpc_data_bak);
+
+	if (!fpc1020)
+		return -ENODEV;
+
 	printk("%s   fingerprints hotzone finger irq\r\n", __func__);
 	fpc_hotzone_finger_irq_set(value);
-	sysfs_notify(&fpc_data_bak->dev->kobj, NULL, "finger_irq");
+	sysfs_notify(&fpc1020->dev->kobj, NULL, "finger_irq");
 	return 0;
 
 }
@@ -845,10 +850,15 @@ EXPORT_SYMBOL(fpc_finger_irq_handler);
 */
 int fpc_hotzone_in(int x, int y, int p, int major)
 {
+	struct fpc1020_data *fpc1020 = READ_ONCE(fpc_data_bak);
+
+	if (!fpc1020)
+		return 0;
+
 	/*first check the wakeup irq status,
 	 * if true, finger detect irq to fingerprints HAL layer
 	 */
-	if (atomic_read(&fpc_data_bak->wakeup_enabled) != true) {
+	if (atomic_read(&fpc1020->wakeup_enabled) != true) {
 		//printk("%s wakeup disabled\r\n", __func__);
 		return 0;
 	}
@@ -888,12 +898,17 @@ EXPORT_SYMBOL(fpc_hotzone_out);
  */
 int fpc_hotzone_event_report(int status)
 {
+	struct fpc1020_data *fpc1020 = READ_ONCE(fpc_data_bak);
+
+	if (!fpc1020)
+		return -ENODEV;
+
 	if (status == 1) {
 		/*
 		 * only when the sensor wake up (that's means need capture images form sensor)
 		 * should reprot finger down event.
 		 */
-		if (atomic_read(&fpc_data_bak->wakeup_enabled) != true) {
+		if (atomic_read(&fpc1020->wakeup_enabled) != true) {
 			return 0;
 		}
 
@@ -1054,7 +1069,6 @@ static int fpc1020_probe(struct platform_device *pdev)
 
 	mutex_init(&fpc1020->lock);
 
-	fpc_data_bak = fpc1020;
 	rc = sysfs_create_group(&dev->kobj, &attribute_group);
 	if (rc) {
 		dev_err(dev, "fpc %s: could not create sysfs!\n", __func__);
@@ -1071,6 +1085,9 @@ static int fpc1020_probe(struct platform_device *pdev)
 			goto exit;
 		}
 	}
+
+	/* The exported functions only get a device that probed fine */
+	WRITE_ONCE(fpc_data_bak, fpc1020);
 #else
 	mutex_init(&fpc1020->lock);
 	wake_lock_init(&fpc1020->ttw_wl, WAKE_LOCK_SUSPEND, "fpc_ttw_wl");
@@ -1110,6 +1127,8 @@ static int fpc1020_remove(struct platform_device *pdev)
 {
 	struct fpc1020_data *fpc1020 = platform_get_drvdata(pdev);
 
+	if (fpc_data_bak == fpc1020)
+		WRITE_ONCE(fpc_data_bak, NULL);
 	sysfs_remove_group(&pdev->dev.kobj, &attribute_group);
 	mutex_destroy(&fpc1020->lock);
 	wakeup_source_trash(&fpc1020->ttw_wl);
