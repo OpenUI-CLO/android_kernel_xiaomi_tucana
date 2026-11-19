@@ -414,11 +414,14 @@ int qg_get_battery_temp(struct qpnp_qg *chip, int *temp)
 	}
 
 	if (chip->temp_comp_enable) {
-		/* for F4 P0 & P0.1 */
-		if (*temp < -300) {
-			*temp = 250;
+		/*
+		 * [openui] Below -30 C report the reading as it is, without
+		 * compensation or slew, so that JEITA stops charging (an open
+		 * NTC reads that cold). Xiaomi reported 25 C here for the
+		 * F4 P0 and P0.1 prototypes.
+		 */
+		if (*temp < -300)
 			return 0;
-		}
 
 		chip->real_temp = *temp;
 		chip->batt_ntc_comp = handle_temp_comp_config(chip);
