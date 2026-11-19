@@ -583,7 +583,9 @@ static ssize_t handle_wakelock_cmd(struct device *dev,
 				min(count, strlen(RELEASE_WAKELOCK_W_V)))) {
 		if (fpc1020->nbr_irqs_received_counter_start ==
 				fpc1020->nbr_irqs_received) {
+#ifdef CONFIG_FPC_COMPAT
 			__pm_relax(&fpc1020->ttw_wl);
+#endif
 		} else {
 			dev_dbg(dev, "Ignore releasing of wakelock %d != %d",
 					fpc1020->nbr_irqs_received_counter_start,
@@ -591,7 +593,9 @@ static ssize_t handle_wakelock_cmd(struct device *dev,
 		}
 	} else if (!memcmp(buf, RELEASE_WAKELOCK, min(count,
 					strlen(RELEASE_WAKELOCK)))) {
+#ifdef CONFIG_FPC_COMPAT
 		__pm_relax(&fpc1020->ttw_wl);
+#endif
 	} else if (!memcmp(buf, START_IRQS_RECEIVED_CNT,
 				min(count, strlen(START_IRQS_RECEIVED_CNT)))) {
 		fpc1020->nbr_irqs_received_counter_start =
@@ -1131,10 +1135,17 @@ static int fpc1020_remove(struct platform_device *pdev)
 		WRITE_ONCE(fpc_data_bak, NULL);
 	sysfs_remove_group(&pdev->dev.kobj, &attribute_group);
 	mutex_destroy(&fpc1020->lock);
+	/* ttw_wl is only set up, and only taken, with FPC_COMPAT */
+#ifdef CONFIG_FPC_COMPAT
 	wakeup_source_trash(&fpc1020->ttw_wl);
+#endif
 	(void)vreg_setup(fpc1020, "vdd_ana", false);
 	(void)vreg_setup(fpc1020, "vdd_io", false);
 	(void)vreg_setup(fpc1020, "vdd_spi", false);
+	/* devm frees the supply GPIOs once this returns */
+	vreg_conf[0].gpio = -1;
+	vreg_conf[1].gpio = -1;
+	vreg_conf[2].gpio = -1;
 	dev_info(&pdev->dev, "%s\n", __func__);
 
 	return 0;
