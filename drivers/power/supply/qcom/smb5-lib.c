@@ -578,6 +578,9 @@ static const struct apsd_result *smblib_get_apsd_result(struct smb_charger *chg)
 	stat &= APSD_RESULT_STATUS_MASK;
 
 	for (i = 0; i < ARRAY_SIZE(smblib_apsd_results); i++) {
+		/* [openui] HVDCP3P5 has no .bit: never a match for stat */
+		if (i == HVDCP3P5)
+			continue;
 		if (smblib_apsd_results[i].bit == stat)
 			result = &smblib_apsd_results[i];
 	}
