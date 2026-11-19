@@ -31,6 +31,7 @@
 #include <linux/gpio/consumer.h>
 #include <linux/regmap.h>
 #include <linux/random.h>
+#include <linux/pm_wakeup.h>
 
 #define ds_info	pr_info
 #define ds_dbg	pr_debug
@@ -193,7 +194,8 @@ unsigned char *read_buf, int *read_len, int write_len)
 	if ((ow_reset()) != 0) {
 		ds_err("Failed to reset ds28e16!\n");
 		ow_reset();
-		return ERROR_NO_DEVICE;
+		/* [openui] callers test this as a bool: -1 was success */
+		return DS_FALSE;
 	}
 
 	write_byte(CMD_SKIP_ROM);
@@ -220,7 +222,8 @@ unsigned char *read_buf, int *read_len, int write_len)
 	// check for strong pull-up
 	if (delay_ms > 0) {
 		write_byte(CMD_RELEASE_BYTE);
-		Delay_us(1000*delay_ms);
+		/* [openui] only authentic_work() gets here: sleep, do not spin */
+		msleep(delay_ms);
 	}
 
 	read_byte();
@@ -924,6 +927,34 @@ static int DS28E16_cmd_computeReadPageAuthentication_retry(int anon, int pg,
 
 // retry interface end //
 
+/*
+ * [openui] Only authentic_work() talks to the chip, so the bus needs no
+ * lock of its own. The power supply callbacks run in the charger's
+ * atomic notifier and in uevents: they never touch the bus and only read
+ * what the work publishes here.
+ */
+static DEFINE_SPINLOCK(ds_cache_lock);
+static int ds_cache_auth = -ENODATA;	/* DS_TRUE, an ERROR_* code or -ENODATA */
+static bool ds_cache_romid_ok, ds_cache_status_ok, ds_cache_page0_ok;
+static unsigned char ds_cache_romid[8];
+static unsigned char ds_cache_status[8];
+static unsigned char ds_cache_page0[16];
+
+static bool ds_romid_is_xiaomi(const unsigned char *romid)
+{
+	return romid[0] == FAMILY_CODE && romid[6] == CUSTOM_ID_MSB &&
+		(romid[5] & 0xf0) == CUSTOM_ID_LSB;
+}
+
+static int ds_cache_copy(unsigned char *dst, const unsigned char *src,
+			 size_t len, bool ok)
+{
+	if (!ok)
+		return -ENODATA;
+	memcpy(dst, src, len);
+	return 0;
+}
+
 /* All power supply functions here */
 
 static enum power_supply_property verify_props[] = {
@@ -938,71 +969,45 @@ static enum power_supply_property verify_props[] = {
 static int verify_get_property(struct power_supply *psy, enum power_supply_property psp,
 					union power_supply_propval *val)
 {
-	int ret;
-	unsigned char buf[50];
+	unsigned long flags;
+	int ret = 0;
 
+	spin_lock_irqsave(&ds_cache_lock, flags);
 	switch (psp) {
 	case POWER_SUPPLY_PROP_VERIFY_MODEL_NAME:
-		ret = ds28el16_Read_RomID_retry(mi_romid);
-		if (ret == DS_TRUE)
-			val->strval = "ds28e16";
-		else
-			val->strval = "unknown";
+		val->strval = ds_cache_romid_ok ? "ds28e16" : "unknown";
 		break;
 	case POWER_SUPPLY_PROP_AUTHEN_RESULT:
-		ret = AuthenticateDS28E16(auth_ANON, auth_BDCONST, 0,
-			pagenumber, challenge, session_seed, S_secret);
-		if (ret == DS_TRUE)
-			val->intval = true;
+		if (ds_cache_auth == -ENODATA)
+			ret = -ENODATA;
 		else
-			val->intval = false;
-		break;
-	case POWER_SUPPLY_PROP_PAGENUMBER:
-		val->intval = pagenumber;
+			val->intval = ds_cache_auth == DS_TRUE;
 		break;
 	case POWER_SUPPLY_PROP_ROMID:
-		ret = ds28el16_Read_RomID_retry(mi_romid);
-		memcpy(val->arrayval, mi_romid, 8);
-		if (ret != DS_TRUE)
-			return -EAGAIN;
+		ret = ds_cache_copy(val->arrayval, ds_cache_romid, 8,
+				    ds_cache_romid_ok);
 		break;
 	case POWER_SUPPLY_PROP_CHIP_OK:
-		ret = ds28el16_Read_RomID_retry(mi_romid);
-		if ((mi_romid[0] == FAMILY_CODE) && (mi_romid[6] == CUSTOM_ID_MSB) && ((mi_romid[5] & 0xf0) == CUSTOM_ID_LSB))
-			val->intval = true;
+		if (ds_cache_romid_ok)
+			val->intval = ds_romid_is_xiaomi(ds_cache_romid);
 		else
-			val->intval = false;
+			ret = -ENODATA;
 		break;
 	case POWER_SUPPLY_PROP_DS_STATUS:
-		ret = ds28el16_get_page_status_retry(buf);
-		memcpy(val->arrayval, buf, 8);
-		if (ret != DS_TRUE)
-			return -EAGAIN;
-		break;
-	case POWER_SUPPLY_PROP_PAGEDATA:
-		ret = ds28el16_get_page_data_retry(pagenumber, buf);
-		memcpy(val->arrayval, buf, 16);
-		if (ret != DS_TRUE)
-			return -EAGAIN;
+		ret = ds_cache_copy(val->arrayval, ds_cache_status, 8,
+				    ds_cache_status_ok);
 		break;
 	case POWER_SUPPLY_PROP_PAGE0_DATA:
-		ret = ds28el16_get_page_data_retry(0, buf);
-		memcpy(val->arrayval, buf, 16);
-		if (ret != DS_TRUE)
-			return -EAGAIN;
-		break;
-	case POWER_SUPPLY_PROP_PAGE1_DATA:
-		ret = ds28el16_get_page_data_retry(1, buf);
-		memcpy(val->arrayval, buf, 16);
-		if (ret != DS_TRUE)
-			return -EAGAIN;
+		ret = ds_cache_copy(val->arrayval, ds_cache_page0, 16,
+				    ds_cache_page0_ok);
 		break;
 	default:
-		ds_err("unsupported property %d\n", psp);
-		return -ENODATA;
+		ret = -ENODATA;
+		break;
 	}
+	spin_unlock_irqrestore(&ds_cache_lock, flags);
 
-	return 0;
+	return ret;
 }
 
 static int verify_psy_register(struct ds28e16_data *ds)
@@ -1031,11 +1036,6 @@ static int verify_psy_register(struct ds28e16_data *ds)
 }
 
 
-static void verify_psy_unregister(struct ds28e16_data *ds)
-{
-	power_supply_unregister(ds->verify_psy);
-}
-
 // parse dts
 static int ds28e16_parse_dt(struct device *dev,
 				struct ds28e16_data *pdata)
@@ -1058,10 +1058,15 @@ static int ds28e16_parse_dt(struct device *dev,
 static ssize_t ds28e16_ds_Auth_Result_status_read(struct device *dev,
 struct device_attribute *attr, char *buf)
 {
+	unsigned long flags;
 	int result;
 
-	result = AuthenticateDS28E16(auth_ANON, auth_BDCONST, 0,
-			pagenumber, challenge, session_seed, S_secret);
+	spin_lock_irqsave(&ds_cache_lock, flags);
+	result = ds_cache_auth;
+	spin_unlock_irqrestore(&ds_cache_lock, flags);
+	if (result == -ENODATA)
+		return scnprintf(buf, PAGE_SIZE,
+			"Authenticate not done yet\n");
 	if (result == ERROR_R_STATUS)
 		return scnprintf(buf, PAGE_SIZE,
 			"Authenticate failed : ERROR_R_STATUS!\n");
@@ -1097,41 +1102,96 @@ static const struct attribute_group ds_attr_group = {
 	.attrs = ds_attributes,
 };
 
+/*
+ * [openui] Authentication only runs here, never from get_property(): a
+ * try sleeps about 300 ms on the bus. The result is kept also when it
+ * fails, so reading bms/authentic no longer starts a new try each time.
+ * Five tries 5 s apart, like this work in the stock driver; after that,
+ * one try every 10 minutes while the pack is not authenticated (the
+ * stock driver tried again at each read of bms/authentic). Each try
+ * holds a wakeup source, so that a suspend does not cut it short.
+ */
 static int authentic_period_ms = 5000;
 #define AUTHENTIC_COUNT_MAX 5
+#define AUTHENTIC_SLOW_PERIOD_MS (10 * 60 * 1000)
 int retry_authentic;
+static struct wakeup_source *ds_auth_ws;
+
+static void ds28e16_publish(struct ds28e16_data *ds, int result,
+			    const unsigned char *romid, bool romid_ok,
+			    const unsigned char *status, bool status_ok,
+			    const unsigned char *page0, bool page0_ok)
+{
+	struct power_supply *bms;
+	unsigned long flags;
+	bool changed;
+
+	spin_lock_irqsave(&ds_cache_lock, flags);
+	changed = ds_cache_auth != result || ds_cache_romid_ok != romid_ok;
+	ds_cache_auth = result;
+	ds_cache_romid_ok = romid_ok;
+	if (romid_ok)
+		memcpy(ds_cache_romid, romid, 8);
+	ds_cache_status_ok = status_ok;
+	if (status_ok)
+		memcpy(ds_cache_status, status, 8);
+	ds_cache_page0_ok = page0_ok;
+	if (page0_ok)
+		memcpy(ds_cache_page0, page0, 16);
+	spin_unlock_irqrestore(&ds_cache_lock, flags);
+
+	if (!changed)
+		return;
+	power_supply_changed(ds->verify_psy);
+	/* the charger reads bms/authentic when bms changes */
+	bms = power_supply_get_by_name("bms");
+	if (bms) {
+		power_supply_changed(bms);
+		power_supply_put(bms);
+	}
+}
+
 static void authentic_work(struct work_struct *work)
 {
-	int rc;
-	union power_supply_propval pval = {0,};
-
 	struct ds28e16_data *ds28e16_data = container_of(work,
 				struct ds28e16_data,
 				authentic_work.work);
+	unsigned char romid[8], status[16], page0[16];
+	bool romid_ok, status_ok, page0_ok;
+	int result;
 
-	rc = power_supply_get_property(ds28e16_data->verify_psy,
-					POWER_SUPPLY_PROP_AUTHEN_RESULT, &pval);
-	if (pval.intval != true) {
-		retry_authentic++;
-		if (retry_authentic < AUTHENTIC_COUNT_MAX) {
-			ds_log("battery authentic work begin to restart, retry = %d\n", retry_authentic);
-			schedule_delayed_work(&ds28e16_data->authentic_work,
-				msecs_to_jiffies(authentic_period_ms));
-		}
+	__pm_stay_awake(ds_auth_ws);
+	romid_ok = ds28el16_Read_RomID_retry(romid) == DS_TRUE;
+	status_ok = ds28el16_get_page_status_retry(status) == DS_TRUE;
+	page0_ok = ds28el16_get_page_data_retry(0, page0) == DS_TRUE;
+	result = AuthenticateDS28E16(auth_ANON, auth_BDCONST, 0,
+			pagenumber, challenge, session_seed, S_secret);
+	ds28e16_publish(ds28e16_data, result, romid, romid_ok,
+			status, status_ok, page0, page0_ok);
+	__pm_relax(ds_auth_ws);
 
-		if (retry_authentic == AUTHENTIC_COUNT_MAX) {
-			ds_log("authentic result is %d\n", pval.intval);
-		}
-	} else {
-		ds_log("authentic result is %d\n", pval.intval);
+	if (result == DS_TRUE) {
+		ds_log("authentic result is 1\n");
+		return;
 	}
+
+	retry_authentic++;
+	if (retry_authentic < AUTHENTIC_COUNT_MAX) {
+		ds_log("battery authentic work begin to restart, retry = %d\n", retry_authentic);
+		schedule_delayed_work(&ds28e16_data->authentic_work,
+			msecs_to_jiffies(authentic_period_ms));
+		return;
+	}
+	if (retry_authentic == AUTHENTIC_COUNT_MAX)
+		ds_log("authentic result is 0 (%d)\n", result);
+	schedule_delayed_work(&ds28e16_data->authentic_work,
+		msecs_to_jiffies(AUTHENTIC_SLOW_PERIOD_MS));
 }
 
 static int ds28e16_probe(struct platform_device *pdev)
 {
 	int retval = 0;
 	struct ds28e16_data *ds28e16_data;
-	union power_supply_propval b_val = {0,};
 
 	ds_log("%s entry.", __func__);
 	ds_dbg("platform_device is %s", pdev->name);
@@ -1140,6 +1200,10 @@ static int ds28e16_probe(struct platform_device *pdev)
 
 	if (!pdev->dev.of_node || !of_device_is_available(pdev->dev.of_node))
 		return -ENODEV;
+
+	/* [openui] the 1-Wire bus must be up before any transaction */
+	if (!onewire_gpio_get_status())
+		return -EPROBE_DEFER;
 
 	if (pdev->dev.of_node) {
 		ds28e16_data = devm_kzalloc(&pdev->dev,
@@ -1181,19 +1245,16 @@ static int ds28e16_probe(struct platform_device *pdev)
 		goto ds28e16_create_group_err;
 	}
 
-	retval = power_supply_get_property(ds28e16_data->verify_psy,
-					POWER_SUPPLY_PROP_AUTHEN_RESULT, &b_val);
-	if (b_val.intval != true) {
-		schedule_delayed_work(&ds28e16_data->authentic_work,
-				msecs_to_jiffies(0));
-	}
+	/* NULL if it fails: the tries then run without it */
+	ds_auth_ws = wakeup_source_register(ds28e16_data->dev,
+					    "ds28e16_auth");
+	schedule_delayed_work(&ds28e16_data->authentic_work, 0);
 	return 0;
 
 ds28e16_create_group_err:
 ds28e16_psy_register_err:
 dev_set_drvdata(ds28e16_data->dev, NULL);
 ds28e16_parse_dt_err:
-	kfree(ds28e16_data);
 	return retval;
 }
 
@@ -1201,8 +1262,10 @@ static int ds28e16_remove(struct platform_device *pdev)
 {
 	struct ds28e16_data *ds28e16_data = platform_get_drvdata(pdev);
 
-	verify_psy_unregister(ds28e16_data);
-	kfree(ds28e16_data);
+	cancel_delayed_work_sync(&ds28e16_data->authentic_work);
+	wakeup_source_unregister(ds_auth_ws);
+	ds_auth_ws = NULL;
+	sysfs_remove_group(&ds28e16_data->dev->kobj, &ds_attr_group);
 	return 0;
 }
 
