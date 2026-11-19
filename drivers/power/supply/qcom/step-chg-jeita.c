@@ -870,7 +870,7 @@ static int handle_jeita(struct step_chg_info *chip)
 					POWER_SUPPLY_PROP_CAPACITY, &pval);
 		if (rc < 0) {
 			pr_err("Couldn't read batt_soc fail rc=%d\n", rc);
-			return rc;
+			goto skip_ffc_iterm;
 		}
 		batt_soc = pval.intval;
 		pr_info("%s:batt_soc=%d\n", __func__, batt_soc);
@@ -879,7 +879,7 @@ static int handle_jeita(struct step_chg_info *chip)
 		pr_err("%s:fastcharge_mode=%d\n", __func__, pval.intval);
 		if (rc < 0) {
 			pr_err("Couldn't read fastcharge mode fail rc=%d\n", rc);
-			return rc;
+			goto skip_ffc_iterm;
 		}
 		if (pval.intval) {
 			if (batt_soc < 95) {
@@ -902,6 +902,11 @@ static int handle_jeita(struct step_chg_info *chip)
 				pr_info("batt_temp = %d, ffc_chg_term_current=%d\n", batt_temp, chg_term_current);
 			}
 		}
+skip_ffc_iterm:
+		/*
+		 * [openui] A failed read of the BMS no longer returns before
+		 * the JEITA float voltage vote below (4.10 V when warm).
+		 */
 		pval.intval = batt_temp;
 	}
 
