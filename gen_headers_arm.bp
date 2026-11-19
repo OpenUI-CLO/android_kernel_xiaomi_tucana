@@ -39,6 +39,7 @@ gen_headers_out_arm = [
     "asm/sockios.h",
     "asm/termbits.h",
     "asm/termios.h",
+    "linux/leds-aw3644.h",
 
     // From include/uapi/**/*.h
 
