@@ -132,13 +132,17 @@ static int pd_get_batt_current_thermal_level(struct usbpd_pm *pdpm, int *level)
 
 	usbpd_check_batt_psy(pdpm);
 
-	if (!pdpm->sw_psy)
+	/* [openui] a level that cannot be read counts as the top one */
+	if (!pdpm->sw_psy) {
+		*level = MAX_THERMAL_LEVEL;
 		return -ENODEV;
+	}
 
 	rc = power_supply_get_property(pdpm->sw_psy,
 				POWER_SUPPLY_PROP_CHARGE_CONTROL_LIMIT, &pval);
 	if (rc < 0) {
 		pr_info("Couldn't get fastcharge mode:%d\n", rc);
+		*level = MAX_THERMAL_LEVEL;
 		return rc;
 	}
 
@@ -157,8 +161,14 @@ static bool pd_disable_cp_by_jeita_status(struct usbpd_pm *pdpm)
 
 	usbpd_check_batt_psy(pdpm);
 
-	if (!pdpm->sw_psy)
-		return -ENODEV;
+	/*
+	 * [openui] without the battery supply flash charging is out of
+	 * range too, until a reading is back within the hysteresis
+	 */
+	if (!pdpm->sw_psy) {
+		pdpm->jeita_triggered = true;
+		return true;
+	}
 
 	rc = power_supply_get_property(pdpm->sw_psy,
 				POWER_SUPPLY_PROP_BQ_INPUT_SUSPEND, &pval);
@@ -170,14 +180,21 @@ static bool pd_disable_cp_by_jeita_status(struct usbpd_pm *pdpm)
 	if (bq_input_suspend)
 		return true;
 
-	if (!pdpm->bms_psy)
-		return false;
+	/*
+	 * [openui] a battery temperature that cannot be read counts as
+	 * out of range, until a reading is back within the hysteresis
+	 */
+	if (!pdpm->bms_psy) {
+		pdpm->jeita_triggered = true;
+		return true;
+	}
 
 	rc = power_supply_get_property(pdpm->bms_psy,
 				POWER_SUPPLY_PROP_TEMP, &pval);
 	if (rc < 0) {
 		pr_info("Couldn't get batt temp prop:%d\n", rc);
-		return false;
+		pdpm->jeita_triggered = true;
+		return true;
 	}
 
 	batt_temp = pval.intval;

@@ -226,19 +226,26 @@ static int qc3_get_bms_fastcharge_mode(void)
 
 static int qc3_get_batt_current_thermal_level(int *level)
 {
-	int ret, rc;
+	int rc;
 	struct power_supply *psy;
 	union power_supply_propval val = {0,};
 
+	/*
+	 * [openui] a level that cannot be read counts as the top one;
+	 * the result went to ret while rc, uninitialized, was tested
+	 */
 	psy = cp_get_sw_psy();
-	if (!psy)
-		return 0;
+	if (!psy) {
+		*level = MAX_THERMAL_LEVEL;
+		return -ENODEV;
+	}
 
-	ret = power_supply_get_property(psy,
+	rc = power_supply_get_property(psy,
 			POWER_SUPPLY_PROP_CHARGE_CONTROL_LIMIT, &val);
 
 	if (rc < 0) {
 		pr_info("Couldn't get themal level:%d\n", rc);
+		*level = MAX_THERMAL_LEVEL;
 		return rc;
 	}
 
@@ -255,9 +262,16 @@ static bool qc3_disable_cp_by_jeita_status(void)
 	struct power_supply *psy;
 	union power_supply_propval val = {0,};
 
+	/*
+	 * [openui] without the battery supply, or with a battery
+	 * temperature that cannot be read, flash charging is out of
+	 * range, until a reading is back within the hysteresis
+	 */
 	psy = cp_get_sw_psy();
-	if (!psy)
-		return false;
+	if (!psy) {
+		pm_state.jeita_triggered = true;
+		return true;
+	}
 
 	ret = power_supply_get_property(psy,
 			POWER_SUPPLY_PROP_BQ_INPUT_SUSPEND, &val);
@@ -265,15 +279,18 @@ static bool qc3_disable_cp_by_jeita_status(void)
 		bq_input_suspend = !!val.intval;
 
 	psy = cp_get_bms_psy();
-	if (!psy)
-		return false;
+	if (!psy) {
+		pm_state.jeita_triggered = true;
+		return true;
+	}
 
 	ret = power_supply_get_property(psy,
 			POWER_SUPPLY_PROP_TEMP, &val);
 
 	if (ret < 0) {
 		pr_info("Couldn't get batt temp prop:%d\n", ret);
-		return false;
+		pm_state.jeita_triggered = true;
+		return true;
 	}
 
 	batt_temp = val.intval;
