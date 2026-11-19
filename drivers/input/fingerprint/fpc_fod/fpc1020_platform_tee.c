@@ -80,10 +80,14 @@ struct vreg_config {
 	int gpio;
 };
 
+/*
+ * gpio is -1 while request_vreg has not requested the supply GPIOs:
+ * 0 would be TLMM GPIO 0, a valid GPIO that is not the sensor's.
+ */
 static struct vreg_config vreg_conf[] = {
-	{ "vdd_spi", 1200000UL, 1200000UL, 6000, 0,},
-	{ "vdd_io",  1800000UL, 1800000UL, 6000, 0,},
-	{ "vdd_ana", 2800000UL, 2800000UL, 6000, 0,},
+	{ "vdd_spi", 1200000UL, 1200000UL, 6000, -1,},
+	{ "vdd_io",  1800000UL, 1800000UL, 6000, -1,},
+	{ "vdd_ana", 2800000UL, 2800000UL, 6000, -1,},
 };
 
 struct fpc1020_data {
@@ -215,9 +219,9 @@ release:
 			fpc1020->vdd2v8_gpio = -1;
 		}
 
-		vreg_conf[0].gpio = 0;
-		vreg_conf[1].gpio = 0;
-		vreg_conf[2].gpio = 0;
+		vreg_conf[0].gpio = -1;
+		vreg_conf[1].gpio = -1;
+		vreg_conf[2].gpio = -1;
 		fpc1020->gpios_requested = false;
 	} else {
 		dev_info(dev, "%s: enable: %d, gpios_requested: %d ???\n",
@@ -609,7 +613,13 @@ static ssize_t irq_get(struct device *dev,
 		char *buf)
 {
 	struct fpc1020_data *fpc1020 = dev_get_drvdata(dev);
-	int irq = gpio_get_value(fpc1020->irq_gpio);
+	int irq;
+
+	/* Only the FPC_COMPAT code requests the IRQ GPIO */
+	if (!gpio_is_valid(fpc1020->irq_gpio))
+		return -ENODEV;
+
+	irq = gpio_get_value(fpc1020->irq_gpio);
 
 	return scnprintf(buf, PAGE_SIZE, "%i\n", irq);
 }
@@ -993,6 +1003,7 @@ static int fpc1020_probe(struct platform_device *pdev)
 	}
 
 	fpc1020->dev = dev;
+	fpc1020->irq_gpio = -EINVAL;
 	fpc1020->vdd1v2_gpio = -1;
 	fpc1020->vdd1v8_gpio = -1;
 	fpc1020->vdd2v8_gpio = -1;
