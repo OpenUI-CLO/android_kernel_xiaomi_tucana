@@ -3986,6 +3986,14 @@ static int dsi_panel_parse_mi_config(struct dsi_panel *panel,
 		pr_info("fod dimlayer disabled.\n");
 	}
 
+        if (panel->fod_dimlayer_enabled) {
+		panel->fod_skip_nolp = utils->read_bool(of_node,
+			"qcom,mdss-dsi-panel-fod-skip-nolp");
+		if (panel->fod_skip_nolp) {
+			pr_info("fod skip nolp\n");
+		}
+	}
+
 	panel->nolp_command_set_backlight_enabled = utils->read_bool(of_node,
 			"qcom,mdss-dsi-nolp-command-set-backlight-enabled");
 	if (panel->nolp_command_set_backlight_enabled) {
@@ -4047,6 +4055,7 @@ static int dsi_panel_parse_mi_config(struct dsi_panel *panel,
 	panel->backlight_demura_level = 0;
 	panel->fod_hbm_off_time = ktime_get();
 	panel->fod_backlight_off_time = ktime_get();
+	panel->doze_need_nolp = false;
 
 	panel->dc_enable = false;
 
@@ -5000,7 +5009,8 @@ int dsi_panel_set_nolp(struct dsi_panel *panel)
 		}
 	}
 
-	if (!panel->oled_panel_video_mode && !panel->fod_hbm_enabled && !panel->fod_dimlayer_hbm_enabled) {
+	if (!panel->oled_panel_video_mode && !panel->fod_hbm_enabled && !panel->fod_dimlayer_hbm_enabled && (panel->doze_need_nolp || !(panel->fod_skip_nolp && panel->sysfs_fod_unlock_success))) {
+		pr_info("%s set nolp cmd ,doze_need_nolp = %d , sysfs_fod_unlock_success = %d\n", __func__, panel->doze_need_nolp, panel->sysfs_fod_unlock_success);
 		rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_NOLP);
 		if (rc)
 			pr_err("[%s] failed to send DSI_CMD_SET_NOLP cmd, rc=%d\n",
@@ -5551,6 +5561,18 @@ int panel_disp_param_send_lock(struct dsi_panel *panel, int param)
 			}
 		}
 		break;
+
+	case DISPPARAM_FOD_UNLOCK_SUCCESS:
+		pr_info("Fod fingerprint unlock success\n");
+		panel->sysfs_fod_unlock_success = true;
+
+		break;
+        case DISPPARAM_FOD_UNLOCK_FAIL:
+                pr_info("Fod fingerprint unlock fail\n");
+                panel->sysfs_fod_unlock_success = false;
+
+                break;
+
 	case DISPPARAM_HBM_OFF:
 		if (param & DISPPARAM_THERMAL_SET)
 			is_thermal_call = true;
@@ -6314,6 +6336,8 @@ int dsi_panel_disable(struct dsi_panel *panel)
 	panel->backlight_pulse_flag = false;
 	panel->backlight_demura_level = 0;
 	panel->fod_backlight_flag = false;
+	panel->sysfs_fod_unlock_success = false;
+	panel->doze_need_nolp = false;
 
 	mutex_unlock(&panel->panel_lock);
 

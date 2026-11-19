@@ -739,7 +739,8 @@ int sde_connector_update_hbm(struct sde_connector *c_conn)
 			mutex_lock(&dsi_display->panel->panel_lock);
 			sde_encoder_wait_for_event(c_conn->encoder, MSM_ENC_VBLANK);
 			if (dsi_display->drm_dev
-				&& ((dsi_display->drm_dev->doze_state == DRM_BLANK_LP1)	|| (dsi_display->drm_dev->doze_state == DRM_BLANK_LP2))) {
+				&& ((dsi_display->drm_dev->doze_brightness == DOZE_BRIGHTNESS_HBM)|| (dsi_display->drm_dev->doze_brightness == DOZE_BRIGHTNESS_LBM)) && !dsi_display->panel->sysfs_fod_unlock_success) {
+				dsi_display->panel->doze_need_nolp = true;
 				if (dsi_display->drm_dev->doze_brightness == DOZE_BRIGHTNESS_HBM) {
 					pr_info("hbm fod off doze hbm on\n");
 					dsi_display_write_panel(dsi_display, &dsi_display->panel->cur_mode->priv_info->cmd_sets[DSI_CMD_SET_DOZE_HBM]);

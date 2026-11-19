@@ -271,6 +271,10 @@ struct dsi_panel {
 	bool fod_hbm_enabled;
 	bool fod_dimlayer_enabled;
 	bool fod_dimlayer_hbm_enabled;
+	bool fod_skip_nolp;
+	bool sysfs_fod_unlock_success;
+	bool doze_need_nolp;
+
 	u32 fod_ui_ready;
 	u32 doze_backlight_threshold;
 	u32 fod_off_dimming_delay;

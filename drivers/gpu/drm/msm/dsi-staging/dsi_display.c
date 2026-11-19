@@ -96,10 +96,12 @@ void dsi_display_panel_gamma_mode_change(struct dsi_display *display,
 		return;
 	}
 
-	if (adj_mode->timing.refresh_rate == 120)
-		rc = panel_disp_param_send_lock(display->panel, DISPPARAM_BC_120HZ);
-	else if (adj_mode->timing.refresh_rate == 60)
-		rc = panel_disp_param_send_lock(display->panel, DISPPARAM_BC_60HZ);
+        if(!display->panel->fod_skip_nolp){
+		if (adj_mode->timing.refresh_rate == 120)
+			rc = panel_disp_param_send_lock(display->panel, DISPPARAM_BC_120HZ);
+		else if (adj_mode->timing.refresh_rate == 60)
+			rc = panel_disp_param_send_lock(display->panel, DISPPARAM_BC_60HZ);
+	}
 
 	if (rc)
 		pr_err("%s: send cmds failed...", __func__);
