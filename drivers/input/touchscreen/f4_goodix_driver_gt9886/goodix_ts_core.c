@@ -3098,7 +3098,7 @@ static int goodix_ts_probe(struct platform_device *pdev)
 	}
 
 	core_data->tp_lockdown_info_proc =
-	    proc_create("tp_lockdown_info", 0664, NULL, &goodix_lockdown_info_ops);
+	    proc_create("tp_lockdown_info", 0444, NULL, &goodix_lockdown_info_ops);
 	core_data->tp_data_dump_proc =
 		proc_create("tp_data_dump", 0444, NULL, &goodix_rawdata_info_ops);
 	core_data->tp_fw_version_proc =
