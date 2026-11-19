@@ -1957,8 +1957,8 @@ static enum power_supply_property bq2597x_charger_props[] = {
 	POWER_SUPPLY_PROP_CP_VBAT_CALIBRATE,
 };
 
-static void bq2597x_check_alarm_status(struct bq2597x *bq);
-static void bq2597x_check_fault_status(struct bq2597x *bq);
+static int bq2597x_check_alarm_status(struct bq2597x *bq);
+static int bq2597x_check_fault_status(struct bq2597x *bq);
 static int bq2597x_check_vbus_error_status(struct bq2597x *bq);
 
 static int bq2597x_charger_get_property(struct power_supply *psy,
@@ -1972,7 +1972,9 @@ static int bq2597x_charger_get_property(struct power_supply *psy,
 
 	switch (psp) {
 	case POWER_SUPPLY_PROP_CHARGING_ENABLED:
-		bq2597x_check_charge_enabled(bq, &bq->charge_enabled);
+		ret = bq2597x_check_charge_enabled(bq, &bq->charge_enabled);
+		if (ret)
+			return ret;
 		val->intval = bq->charge_enabled;
 		break;
 	case POWER_SUPPLY_PROP_STATUS:
@@ -1983,68 +1985,78 @@ static int bq2597x_charger_get_property(struct power_supply *psy,
 		break;
 	case POWER_SUPPLY_PROP_TI_BATTERY_PRESENT:
 		ret = bq2597x_read_byte(bq, BQ2597X_REG_0D, &reg_val);
-		if (!ret)
-			bq->batt_present  = !!(reg_val & VBAT_INSERT);
+		if (ret)
+			return ret;
+		bq->batt_present  = !!(reg_val & VBAT_INSERT);
 		val->intval = bq->batt_present;
 		break;
 	case POWER_SUPPLY_PROP_TI_VBUS_PRESENT:
 		ret = bq2597x_read_byte(bq, BQ2597X_REG_0D, &reg_val);
-		if (!ret)
-			bq->vbus_present  = !!(reg_val & VBUS_INSERT);
+		if (ret)
+			return ret;
+		bq->vbus_present  = !!(reg_val & VBUS_INSERT);
 		val->intval = bq->vbus_present;
 		break;
 	case POWER_SUPPLY_PROP_TI_BATTERY_VOLTAGE:
 		ret = bq2597x_get_adc_data(bq, ADC_VBAT, &result);
-		if (!ret)
-			bq->vbat_volt = result;
+		if (ret)
+			return ret;
+		bq->vbat_volt = result;
 
 		val->intval = bq->vbat_volt;
 		break;
 	case POWER_SUPPLY_PROP_TI_BATTERY_CURRENT:
 		ret = bq2597x_get_adc_data(bq, ADC_IBAT, &result);
-		if (!ret)
-			bq->ibat_curr = result;
+		if (ret)
+			return ret;
+		bq->ibat_curr = result;
 
 		val->intval = bq->ibat_curr;
 		break;
 	case POWER_SUPPLY_PROP_TI_BATTERY_TEMPERATURE:
 		ret = bq2597x_get_adc_data(bq, ADC_TBAT, &result);
-		if (!ret)
-			bq->bat_temp = result;
+		if (ret)
+			return ret;
+		bq->bat_temp = result;
 
 		val->intval = bq->bat_temp;
 		break;
 	case POWER_SUPPLY_PROP_TI_BUS_VOLTAGE:
 		ret = bq2597x_get_adc_data(bq, ADC_VBUS, &result);
-		if (!ret)
-			bq->vbus_volt = result;
+		if (ret)
+			return ret;
+		bq->vbus_volt = result;
 
 		val->intval = bq->vbus_volt;
 		break;
 	case POWER_SUPPLY_PROP_TI_BUS_CURRENT:
 		ret = bq2597x_get_adc_data(bq, ADC_IBUS, &result);
-		if (!ret)
-			bq->ibus_curr = result;
+		if (ret)
+			return ret;
+		bq->ibus_curr = result;
 
 		val->intval = bq->ibus_curr;
 		break;
 	case POWER_SUPPLY_PROP_TI_BUS_TEMPERATURE:
 		ret = bq2597x_get_adc_data(bq, ADC_TBUS, &result);
-		if (!ret)
-			bq->bus_temp = result;
+		if (ret)
+			return ret;
+		bq->bus_temp = result;
 
 		val->intval = bq->bus_temp;
 		break;
 	case POWER_SUPPLY_PROP_TI_DIE_TEMPERATURE:
 		ret = bq2597x_get_adc_data(bq, ADC_TDIE, &result);
-		if (!ret)
-			bq->die_temp = result;
+		if (ret)
+			return ret;
+		bq->die_temp = result;
 
 		val->intval = bq->die_temp;
 		break;
 	case POWER_SUPPLY_PROP_TI_ALARM_STATUS:
-
-		bq2597x_check_alarm_status(bq);
+		ret = bq2597x_check_alarm_status(bq);
+		if (ret)
+			return ret;
 
 		val->intval = ((bq->bat_ovp_alarm << BAT_OVP_ALARM_SHIFT)
 			| (bq->bat_ocp_alarm << BAT_OCP_ALARM_SHIFT)
@@ -2057,7 +2069,9 @@ static int bq2597x_charger_get_property(struct power_supply *psy,
 		break;
 
 	case POWER_SUPPLY_PROP_TI_FAULT_STATUS:
-		bq2597x_check_fault_status(bq);
+		ret = bq2597x_check_fault_status(bq);
+		if (ret)
+			return ret;
 
 		val->intval = ((bq->bat_ovp_fault << BAT_OVP_FAULT_SHIFT)
 			| (bq->bat_ocp_fault << BAT_OCP_FAULT_SHIFT)
@@ -2069,7 +2083,9 @@ static int bq2597x_charger_get_property(struct power_supply *psy,
 		break;
 
 	case POWER_SUPPLY_PROP_TI_REG_STATUS:
-		bq2597x_check_reg_status(bq);
+		ret = bq2597x_check_reg_status(bq);
+		if (ret)
+			return ret;
 		val->intval = (bq->vbat_reg << VBAT_REG_STATUS_SHIFT) |
 				(bq->ibat_reg << IBAT_REG_STATUS_SHIFT);
 		break;
@@ -2090,7 +2106,10 @@ static int bq2597x_charger_get_property(struct power_supply *psy,
 		}
 		break;
 	case POWER_SUPPLY_PROP_TI_BUS_ERROR_STATUS:
-		val->intval = bq2597x_check_vbus_error_status(bq);
+		ret = bq2597x_check_vbus_error_status(bq);
+		if (ret < 0)
+			return ret;
+		val->intval = ret;
 		break;
 	case POWER_SUPPLY_PROP_TI_CHARGE_MODE:
 		val->intval = sc8551_get_charge_mode(bq);
@@ -2201,9 +2220,9 @@ static void bq2597x_dump_reg(struct bq2597x *bq)
 EXPORT_SYMBOL_GPL(bq2597x_dump_reg);
 
 
-static void bq2597x_check_alarm_status(struct bq2597x *bq)
+static int bq2597x_check_alarm_status(struct bq2597x *bq)
 {
-	int ret;
+	int ret, rc;
 	u8 flag = 0;
 	u8 stat = 0;
 
@@ -2223,8 +2242,8 @@ static void bq2597x_check_alarm_status(struct bq2597x *bq)
 	if (!ret && flag)
 		bq_info("INT_FLAG =0x%02X\n", flag);
 
-	ret = bq2597x_read_byte(bq, BQ2597X_REG_0D, &stat);
-	if (!ret && stat != bq->prev_alarm) {
+	rc = bq2597x_read_byte(bq, BQ2597X_REG_0D, &stat);
+	if (!rc && stat != bq->prev_alarm) {
 		bq_info("INT_STAT = 0X%02x\n", stat);
 		bq->prev_alarm = stat;
 		bq->bat_ovp_alarm = !!(stat & BAT_OVP_ALARM);
@@ -2246,9 +2265,11 @@ static void bq2597x_check_alarm_status(struct bq2597x *bq)
 		bq_err("Reg[0A]CONV_OCP = 0x%02X\n", stat);
 
 	mutex_unlock(&bq->data_lock);
+
+	return rc;
 }
 
-static void bq2597x_check_fault_status(struct bq2597x *bq)
+static int bq2597x_check_fault_status(struct bq2597x *bq)
 {
 	int ret;
 	u8 flag = 0;
@@ -2280,6 +2301,8 @@ static void bq2597x_check_fault_status(struct bq2597x *bq)
 	}
 
 	mutex_unlock(&bq->data_lock);
+
+	return ret;
 }
 
 static int bq2597x_check_vbus_error_status(struct bq2597x *bq)
@@ -2287,14 +2310,16 @@ static int bq2597x_check_vbus_error_status(struct bq2597x *bq)
 	int ret;
 	u8 stat = 0;
 
+	/* [openui] a failed read is an error, not VBUS_ERROR_NONE */
 	ret = bq2597x_read_byte(bq, BQ2597X_REG_0A, &stat);
-	if (!ret) {
-		bq_info("BQ2597X_REG_0A:0x%02x\n", stat);
-		if (stat & VBUS_ERROR_LOW_MASK)
-			return VBUS_ERROR_LOW;
-		else if (stat & VBUS_ERROR_HIGH_MASK)
-			return VBUS_ERROR_HIGH;
-	}
+	if (ret)
+		return ret;
+
+	bq_info("BQ2597X_REG_0A:0x%02x\n", stat);
+	if (stat & VBUS_ERROR_LOW_MASK)
+		return VBUS_ERROR_LOW;
+	else if (stat & VBUS_ERROR_HIGH_MASK)
+		return VBUS_ERROR_HIGH;
 
 	return VBUS_ERROR_NONE;
 }

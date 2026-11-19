@@ -46,6 +46,12 @@
 
 #define PM_WORK_RUN_INTERVAL		100
 
+/*
+ * [openui] cycles in a row in which the charge pump does not answer
+ * before flash charging gives up on it
+ */
+#define CP_COMM_FAULT_CYCLES		3
+
 enum {
 	PM_ALGO_RET_OK,
 	PM_ALGO_RET_THERM_FAULT,
@@ -327,6 +333,9 @@ static void usbpd_pm_update_cp_status(struct usbpd_pm *pdpm)
 	if (!pdpm->cp_psy)
 		return;
 
+	/* [openui] set when a reading that the manager needs fails */
+	pdpm->cp.comm_fault = false;
+
 	ret = power_supply_get_property(pdpm->cp_psy,
 			POWER_SUPPLY_PROP_TI_CHARGE_MODE, &val);
 	if (!ret)
@@ -341,16 +350,22 @@ static void usbpd_pm_update_cp_status(struct usbpd_pm *pdpm)
 			POWER_SUPPLY_PROP_TI_BATTERY_VOLTAGE, &val);
 	if (!ret)
 		pdpm->cp.vbat_volt = val.intval;
+	else
+		pdpm->cp.comm_fault = true;
 
 	ret = power_supply_get_property(pdpm->cp_psy,
 			POWER_SUPPLY_PROP_TI_BUS_VOLTAGE, &val);
 	if (!ret)
 		pdpm->cp.vbus_volt = val.intval;
+	else
+		pdpm->cp.comm_fault = true;
 
 	ret = power_supply_get_property(pdpm->cp_psy,
 			POWER_SUPPLY_PROP_TI_BUS_CURRENT, &val);
 	if (!ret)
 		pdpm->cp.ibus_curr = val.intval;
+	else
+		pdpm->cp.comm_fault = true;
 
 	ret = power_supply_get_property(pdpm->cp_psy,
 			POWER_SUPPLY_PROP_TI_BUS_TEMPERATURE, &val);
@@ -376,6 +391,8 @@ static void usbpd_pm_update_cp_status(struct usbpd_pm *pdpm)
 			POWER_SUPPLY_PROP_TI_VBUS_PRESENT, &val);
 	if (!ret)
 		pdpm->cp.vbus_pres = val.intval;
+	else
+		pdpm->cp.comm_fault = true;
 
 	ret = power_supply_get_property(pdpm->cp_psy,
 			POWER_SUPPLY_PROP_TI_BUS_ERROR_STATUS, &val);
@@ -398,6 +415,8 @@ static void usbpd_pm_update_cp_status(struct usbpd_pm *pdpm)
 			POWER_SUPPLY_PROP_CHARGING_ENABLED, &val);
 	if (!ret)
 		pdpm->cp.charge_enabled = val.intval;
+	else
+		pdpm->cp.comm_fault = true;
 
 	ret = power_supply_get_property(pdpm->cp_psy,
 			POWER_SUPPLY_PROP_TI_ALARM_STATUS, &val);
@@ -410,6 +429,8 @@ static void usbpd_pm_update_cp_status(struct usbpd_pm *pdpm)
 		pdpm->cp.bat_therm_alarm = !!(val.intval & BAT_THERM_ALARM_MASK);
 		pdpm->cp.bus_therm_alarm = !!(val.intval & BUS_THERM_ALARM_MASK);
 		pdpm->cp.die_therm_alarm = !!(val.intval & DIE_THERM_ALARM_MASK);
+	} else {
+		pdpm->cp.comm_fault = true;
 	}
 
 	ret = power_supply_get_property(pdpm->cp_psy,
@@ -422,6 +443,8 @@ static void usbpd_pm_update_cp_status(struct usbpd_pm *pdpm)
 		pdpm->cp.bat_therm_fault = !!(val.intval & BAT_THERM_FAULT_MASK);
 		pdpm->cp.bus_therm_fault = !!(val.intval & BUS_THERM_FAULT_MASK);
 		pdpm->cp.die_therm_fault = !!(val.intval & DIE_THERM_FAULT_MASK);
+	} else {
+		pdpm->cp.comm_fault = true;
 	}
 
 	ret = power_supply_get_property(pdpm->cp_psy,
@@ -429,6 +452,8 @@ static void usbpd_pm_update_cp_status(struct usbpd_pm *pdpm)
 	if (!ret) {
 		pdpm->cp.vbat_reg = !!(val.intval & VBAT_REG_STATUS_MASK);
 		pdpm->cp.ibat_reg = !!(val.intval & IBAT_REG_STATUS_MASK);
+	} else {
+		pdpm->cp.comm_fault = true;
 	}
 
 	pr_debug("cp: vbat:%d, ibat:%d, \
@@ -1037,6 +1062,35 @@ static int usbpd_pm_sm(struct usbpd_pm *pdpm)
 	int thermal_level = 0;
 	static int curr_fcc_lmt, curr_ibus_lmt, retry_count;
 	static int request_fail_count = 0;
+	static int comm_fault_cycles;
+
+	/*
+	 * [openui] What was read from the charge pump is stale when it
+	 * does not answer. Before flash charging starts the pump is off
+	 * and the switch charger charges: wait for it. While flash
+	 * charging, keep the operating point and send nothing for up to
+	 * CP_COMM_FAULT_CYCLES - 1 cycles, so that a transient I2C error
+	 * does not end it; then leave flash charging (PDO 1 and the
+	 * switch charger) until the adapter is plugged in again.
+	 */
+	if (pdpm->cp.comm_fault) {
+		if (pdpm->state == PD_PM_STATE_ENTRY) {
+			pr_err_ratelimited("charge pump not answering, waiting\n");
+			return 0;
+		}
+		if (pdpm->state != PD_PM_STATE_FC2_EXIT) {
+			if (++comm_fault_cycles < CP_COMM_FAULT_CYCLES) {
+				pr_err("charge pump not answering, holding\n");
+				return 0;
+			}
+			pr_err("charge pump not answering, no flash charging\n");
+			recover = false;
+			stop_sw = false;
+			usbpd_pm_move_state(pdpm, PD_PM_STATE_FC2_EXIT);
+		}
+	} else {
+		comm_fault_cycles = 0;
+	}
 
 	switch (pdpm->state) {
 	case PD_PM_STATE_ENTRY:
@@ -1238,7 +1292,14 @@ static int usbpd_pm_sm(struct usbpd_pm *pdpm)
 		break;
 
 	case PD_PM_STATE_FC2_EXIT:
-		usbpd_select_pdo(pdpm->pd, 1, 0, 0);
+		/*
+		 * [openui] Stay here until the adapter takes PDO 1 (5 V): when
+		 * the request fails (while a charger is being verified, out
+		 * of PE_SNK_READY, or with no answer in time) the adapter
+		 * would keep the PPS voltage of flash charging. -ENOTSUPP
+		 * means that the port is not a sink: nothing to go back from.
+		 */
+		ret = usbpd_select_pdo(pdpm->pd, 1, 0, 0);
 		if (pdpm->fcc_votable)
 			vote(pdpm->fcc_votable, BQ_TAPER_FCC_VOTER,
 					false, 0);
@@ -1250,7 +1311,8 @@ static int usbpd_pm_sm(struct usbpd_pm *pdpm)
 			usbpd_pm_enable_sw(pdpm, false);
 		usbpd_pm_update_sw_status(pdpm);
 
-		if (pdpm->cp.charge_enabled) {
+		/* [openui] a pump that does not answer may still be on */
+		if (pdpm->cp.charge_enabled || pdpm->cp.comm_fault) {
 			usbpd_pm_enable_cp(pdpm, false);
 			usbpd_pm_check_cp_enabled(pdpm);
 		}
@@ -1258,6 +1320,11 @@ static int usbpd_pm_sm(struct usbpd_pm *pdpm)
 		if (pm_config.cp_sec_enable && pdpm->cp_sec.charge_enabled) {
 			usbpd_pm_enable_cp_sec(pdpm, false);
 			usbpd_pm_check_cp_sec_enabled(pdpm);
+		}
+
+		if (ret && ret != -ENOTSUPP) {
+			pr_err("failed to request PDO 1: %d, retrying\n", ret);
+			break;
 		}
 
 		if (recover)

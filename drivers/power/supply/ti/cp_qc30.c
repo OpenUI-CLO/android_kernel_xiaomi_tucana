@@ -345,9 +345,14 @@ static void cp_update_fc_status(void)
 	if (!psy)
 		return;
 
+	/* [openui] set when a reading that the manager needs fails */
+	pm_state.bq2597x.comm_fault = false;
+
 	ret = power_supply_get_property(psy, POWER_SUPPLY_PROP_TI_BATTERY_VOLTAGE, &val);
 	if (!ret)
 		pm_state.bq2597x.vbat_volt = val.intval;
+	else
+		pm_state.bq2597x.comm_fault = true;
 
 	/*ret = power_supply_get_property(psy, POWER_SUPPLY_PROP_TI_BATTERY_CURRENT, &val);
 	if (!ret)
@@ -356,10 +361,14 @@ static void cp_update_fc_status(void)
 	ret = power_supply_get_property(psy, POWER_SUPPLY_PROP_TI_BUS_VOLTAGE, &val);
 	if (!ret)
 		pm_state.bq2597x.vbus_volt = val.intval;
+	else
+		pm_state.bq2597x.comm_fault = true;
 
 	ret = power_supply_get_property(psy, POWER_SUPPLY_PROP_TI_BUS_CURRENT, &val);
 	if (!ret)
 		pm_state.bq2597x.ibus_curr = val.intval;
+	else
+		pm_state.bq2597x.comm_fault = true;
 
 	ret = power_supply_get_property(psy, POWER_SUPPLY_PROP_TI_BUS_TEMPERATURE, &val);
 	if (!ret)
@@ -380,6 +389,8 @@ static void cp_update_fc_status(void)
 	ret = power_supply_get_property(psy, POWER_SUPPLY_PROP_TI_VBUS_PRESENT, &val);
 	if (!ret)
 		pm_state.bq2597x.vbus_pres = val.intval;
+	else
+		pm_state.bq2597x.comm_fault = true;
 
 	ret = power_supply_get_property(psy, POWER_SUPPLY_PROP_TI_BUS_ERROR_STATUS, &val);
 	if (!ret)
@@ -397,6 +408,8 @@ static void cp_update_fc_status(void)
 	ret = power_supply_get_property(psy, POWER_SUPPLY_PROP_CHARGING_ENABLED, &val);
 	if (!ret)
 		pm_state.bq2597x.charge_enabled = val.intval;
+	else
+		pm_state.bq2597x.comm_fault = true;
 
 	ret = power_supply_get_property(psy, POWER_SUPPLY_PROP_TI_ALARM_STATUS, &val);
 	if (!ret) {
@@ -408,6 +421,8 @@ static void cp_update_fc_status(void)
 		pm_state.bq2597x.bat_therm_alarm = !!(val.intval & BAT_THERM_ALARM_MASK);
 		pm_state.bq2597x.bus_therm_alarm = !!(val.intval & BUS_THERM_ALARM_MASK);
 		pm_state.bq2597x.die_therm_alarm = !!(val.intval & DIE_THERM_ALARM_MASK);
+	} else {
+		pm_state.bq2597x.comm_fault = true;
 	}
 
 	ret = power_supply_get_property(psy, POWER_SUPPLY_PROP_TI_FAULT_STATUS, &val);
@@ -419,12 +434,16 @@ static void cp_update_fc_status(void)
 		pm_state.bq2597x.bat_therm_fault = !!(val.intval & BAT_THERM_FAULT_MASK);
 		pm_state.bq2597x.bus_therm_fault = !!(val.intval & BUS_THERM_FAULT_MASK);
 		pm_state.bq2597x.die_therm_fault = !!(val.intval & DIE_THERM_FAULT_MASK);
+	} else {
+		pm_state.bq2597x.comm_fault = true;
 	}
 
 	ret = power_supply_get_property(psy, POWER_SUPPLY_PROP_TI_REG_STATUS, &val);
 	if (!ret) {
 		pm_state.bq2597x.vbat_reg = !!(val.intval & VBAT_REG_STATUS_MASK);
 		pm_state.bq2597x.ibat_reg = !!(val.intval & IBAT_REG_STATUS_MASK);
+	} else {
+		pm_state.bq2597x.comm_fault = true;
 	}
 }
 
@@ -906,8 +925,19 @@ void cp_statemachine(unsigned int port)
 	static int tune_vbus_retry, tune_vbus_count, retry_enable_bq_count;
 	int thermal_level = 0;
 	static bool recovery;
+	bool vbus_present = pm_state.bq2597x.vbus_pres;
 
-	if (!pm_state.bq2597x.vbus_pres) {
+	/*
+	 * [openui] The bus presence that the pump gave is stale when it
+	 * does not answer: take that of the usb supply, so that an unplug
+	 * still goes through DISCONNECT.
+	 */
+	if (pm_state.bq2597x.comm_fault) {
+		cp_get_usb_present();
+		vbus_present = pm_state.usb_present;
+	}
+
+	if (!vbus_present) {
 		pm_state.state = CP_STATE_DISCONNECT;
 		recovery = true;
 		cp_set_fake_hvdcp3(false);
@@ -921,9 +951,28 @@ void cp_statemachine(unsigned int port)
 		cp_move_state(CP_STATE_ENTRY);
 	}
 
+	/*
+	 * [openui] What was read from the charge pump is stale when it
+	 * does not answer: do not start flash charging, or leave it.
+	 * SW_ENTRY forces the adapter back to 5 V, asks the pump to stop
+	 * and hands over to the switch charger; SW_LOOP waits until the
+	 * pump answers and reads as off, and then, as a recovery, checks
+	 * the thermal level and the battery temperature before flash
+	 * charging again.
+	 */
+	if (pm_state.bq2597x.comm_fault && (pm_state.state == CP_STATE_ENTRY
+			|| (pm_state.state >= CP_STATE_FLASH2_ENTRY
+			&& pm_state.state <= CP_STATE_FLASH2_DELAY))) {
+		pr_err("charge pump not answering, no flash charging\n");
+		recovery = true;
+		cp_move_state(CP_STATE_SW_ENTRY);
+	}
+
 	switch (pm_state.state) {
 	case CP_STATE_DISCONNECT:
-		if (pm_state.bq2597x.charge_enabled) {
+		/* [openui] a pump that does not answer may still be on */
+		if (pm_state.bq2597x.charge_enabled
+				|| pm_state.bq2597x.comm_fault) {
 			cp_enable_fc(false);
 			cp_check_fc_enabled();
 		}
@@ -987,12 +1036,19 @@ void cp_statemachine(unsigned int port)
 
 	case CP_STATE_SW_ENTRY:
 		cp_reset_vbus_volt();
-		if (pm_state.bq2597x.charge_enabled) {
+		/*
+		 * [openui] A pump that does not answer may still be on: ask
+		 * it to stop all the same, and go on to the switch charger at
+		 * 5 V; SW_LOOP does not recover until the pump reads as off.
+		 */
+		if (pm_state.bq2597x.charge_enabled
+				|| pm_state.bq2597x.comm_fault) {
 			cp_enable_fc(false);
 			cp_check_fc_enabled();
 		}
 
-		if (!pm_state.bq2597x.charge_enabled)
+		if (!pm_state.bq2597x.charge_enabled
+				|| pm_state.bq2597x.comm_fault)
 			cp_move_state(CP_STATE_SW_ENTRY_2);
 		break;
 
@@ -1005,6 +1061,20 @@ void cp_statemachine(unsigned int port)
 		break;
 
 	case CP_STATE_SW_LOOP:
+		/*
+		 * [openui] Wait until the pump answers, asking it to stop in
+		 * the meantime; one that answers and is still on goes back to
+		 * SW_ENTRY, which switches it off, before any recovery.
+		 */
+		if (pm_state.bq2597x.comm_fault) {
+			cp_enable_fc(false);
+			break;
+		}
+		if (pm_state.bq2597x.charge_enabled) {
+			pr_err("charge pump still on, switching it off\n");
+			cp_move_state(CP_STATE_SW_ENTRY);
+			break;
+		}
 		qc3_get_batt_current_thermal_level(&thermal_level);
 		if (retry_enable_bq_count >= 5) {
 			pr_info("retry_enable_bq_count=%d\n", retry_enable_bq_count);
@@ -1116,6 +1186,22 @@ void cp_statemachine(unsigned int port)
 		break;
 
 	case CP_STATE_FLASH2_ENTRY_3:
+		/*
+		 * [openui] A pump that is already on, because reading it back
+		 * failed after it was enabled, goes on to tuning, as in the PD
+		 * manager: it used to stay here, with no regulation loop,
+		 * until the adapter was unplugged.
+		 */
+		if (pm_state.bq2597x.charge_enabled) {
+			pr_err("charge pump already on, tuning\n");
+			retry_enable_bq_count = 0;
+			cp_move_state(CP_STATE_FLASH2_TUNE);
+			cp_enable_sw(false);
+			cp_update_sw_status();
+			ibus_lmt_change_timer = 0;
+			fc2_taper_timer = 0;
+			break;
+		}
 		if (pm_state.bq2597x.vbus_volt >
 				(pm_state.bq2597x.vbat_volt * 2 + BUS_VOLT_INIT_UP + 200)) {
 			pr_err("vbat volt is too high, wait it down\n");

@@ -169,6 +169,8 @@ struct cp_device {
 
 	int  sc8551_charge_mode;
 	int  sc8551_bypass_charge_enable;
+
+	bool comm_fault;
 };
 
 #define PM_STATE_LOG_MAX    32
