@@ -90,6 +90,9 @@ unsigned char ow_reset(void)
 	unsigned char presence = 0xFF;
 	unsigned long flags;
 
+	if (!onewire_gpio_detected)
+		return presence;
+
 	raw_spin_lock_irqsave(&g_onewire_data->lock, flags);
 
 	ONE_WIRE_CONFIG_OUT;
@@ -140,6 +143,9 @@ unsigned char read_byte(void)
 	unsigned char value = 0;
 	unsigned long flags;
 
+	if (!onewire_gpio_detected)
+		return 0xFF;
+
 	raw_spin_lock_irqsave(&g_onewire_data->lock, flags);
 	for (i = 0; i < 8; i++) {
 		if (read_bit())
@@ -156,6 +162,9 @@ void write_byte(char val)
 	unsigned char i;
 	unsigned char temp;
 	unsigned long flags;
+
+	if (!onewire_gpio_detected)
+		return;
 
 	raw_spin_lock_irqsave(&g_onewire_data->lock, flags);
 	ONE_WIRE_CONFIG_OUT;
@@ -266,121 +275,8 @@ struct device_attribute *attr, char *buf)
 	return scnprintf(buf, PAGE_SIZE, "%d", status);
 }
 
-// write data to file
-static ssize_t onewire_gpio_ow_gpio_store(struct device *dev,
-struct device_attribute *attr,
-const char *buf, size_t count)
-{
-	unsigned char result = 0x01;
-	int buf_int;
-	unsigned char i;
-	unsigned char RomID[8] = {0};
-
-	if (sscanf(buf, "%1u", &buf_int) != 1)
-		return -EINVAL;
-
-	if (buf_int == 0) {
-		ONE_WIRE_OUT_LOW;
-		ow_log("gpio : OUT 0");
-	} else if (buf_int == 1) {
-		ONE_WIRE_OUT_HIGH;
-		ow_log("gpio : OUT 1");
-	} else if (buf_int == 2) {
-		ONE_WIRE_CONFIG_OUT;
-		ow_log("gpio : OUT");
-	} else if (buf_int == 3) {
-		ONE_WIRE_CONFIG_IN;
-		ow_log("gpio : IN");
-	} else if (buf_int == 4) {
-		result = ow_reset();
-		if (result)
-			ow_log("ow_reset: no device.result = %02x", result);
-		else
-			ow_log("ow_reset: device exist.result = %02x", result);
-	} else if (buf_int == 5) {
-		result = read_bit();
-		ow_log("read_bit: %02x", result);
-	} else if (buf_int == 6) {
-		write_bit(0x01);
-		ow_log("write_bit 0");
-	} else if (buf_int == 7) {
-		result = ow_reset();
-		if (result)
-			ow_log("ow_reset: no device.result = %02x", result);
-		else
-			ow_log("ow_reset: device exist.result = %02x", result);
-
-		ow_dbg("Ready to write 0x33 to maxim IC!\n");
-		write_byte(0x33);
-
-		for (i = 0; i < 8; i++)
-			RomID[i] = read_byte();
-
-		ow_log("RomID = %02x%02x%02x%02x%02x%02x%02x%02x\n", RomID[0], RomID[1], RomID[2], RomID[3], RomID[4], RomID[5], RomID[6], RomID[7]);
-	} else if (buf_int == 8) {
-		ONE_WIRE_CONFIG_OUT;
-		ONE_WIRE_OUT_HIGH;
-		ONE_WIRE_OUT_LOW;
-		ONE_WIRE_OUT_HIGH;
-		ONE_WIRE_OUT_LOW;
-		ONE_WIRE_OUT_HIGH;
-		ONE_WIRE_OUT_LOW;
-		ONE_WIRE_OUT_HIGH;
-		ONE_WIRE_OUT_LOW;
-		ONE_WIRE_OUT_HIGH;
-		ONE_WIRE_OUT_LOW;
-
-		Delay_us(1000);
-		ONE_WIRE_OUT_HIGH;
-		Delay_us(1);
-		ONE_WIRE_OUT_LOW;
-		Delay_us(1);
-		ONE_WIRE_OUT_HIGH;
-		Delay_us(1);
-		ONE_WIRE_OUT_LOW;
-		Delay_us(1);
-		ONE_WIRE_OUT_HIGH;
-		Delay_us(1);
-		ONE_WIRE_OUT_LOW;
-		Delay_us(1);
-		ONE_WIRE_OUT_HIGH;
-		Delay_us(1);
-		ONE_WIRE_OUT_LOW;
-		Delay_us(1);
-		ONE_WIRE_OUT_HIGH;
-		Delay_us(1);
-		ONE_WIRE_OUT_LOW;
-		Delay_us(1);
-
-		Delay_us(1000);
-		ONE_WIRE_OUT_HIGH;
-		Delay_us(5);
-		ONE_WIRE_OUT_LOW;
-		Delay_us(5);
-		ONE_WIRE_OUT_HIGH;
-		Delay_us(5);
-		ONE_WIRE_OUT_LOW;
-		Delay_us(5);
-		ONE_WIRE_OUT_HIGH;
-		Delay_us(5);
-		ONE_WIRE_OUT_LOW;
-		Delay_us(5);
-		ONE_WIRE_OUT_HIGH;
-		Delay_us(5);
-		ONE_WIRE_OUT_LOW;
-		Delay_us(5);
-		ONE_WIRE_OUT_HIGH;
-		Delay_us(5);
-		ONE_WIRE_OUT_LOW;
-		Delay_us(5);
-	}
-
-	return count;
-}
-
-static DEVICE_ATTR(ow_gpio, S_IRUGO | S_IWUSR | S_IWGRP,
-		onewire_gpio_ow_gpio_status_read,
-		onewire_gpio_ow_gpio_store);
+static DEVICE_ATTR(ow_gpio, S_IRUGO,
+		onewire_gpio_ow_gpio_status_read, NULL);
 
 static int onewire_gpio_probe(struct platform_device *pdev)
 {
@@ -456,14 +352,18 @@ static int onewire_gpio_probe(struct platform_device *pdev)
 					(uint32_t)onewire_data->onewire_gpio_level_addr, 0x4);
 	onewire_data->gpio_cfg66_reg = devm_ioremap(&pdev->dev,
 					(uint32_t)onewire_data->onewire_gpio_cfg_addr, 0x4);
+	if (!onewire_data->gpio_in_out_reg || !onewire_data->gpio_cfg66_reg) {
+		retval = -ENOMEM;
+		goto onewire_interface_dev_create_err;
+	}
 	ow_log("onewire_gpio_level_addr is %x; onewire_gpio_cfg_addr is %x", (uint32_t)(onewire_data->onewire_gpio_level_addr), (uint32_t)(onewire_data->onewire_gpio_cfg_addr));
-	ow_log("onewire_data->gpio_cfg66_reg is %x; onewire_data->gpio_in_out_reg is %x", (uint32_t)(onewire_data->gpio_cfg66_reg), (uint32_t)(onewire_data->gpio_in_out_reg));
 	
 	// create device node
 	onewire_data->dev = device_create(onewire_class,
 		pdev->dev.parent->parent, onewire_major, onewire_data, "onewirectrl");
 	if (IS_ERR(onewire_data->dev)) {
 		ow_err("Failed to create interface device\n");
+		retval = PTR_ERR(onewire_data->dev);
 		goto onewire_interface_dev_create_err;
 	}
 
@@ -483,10 +383,10 @@ static int onewire_gpio_probe(struct platform_device *pdev)
 		goto onewire_syfs_create_link_err;
 	}
 
+	onewire_gpio_detected = true;
 	return 0;
 onewire_syfs_create_link_err:
-	if (gpio_is_valid(onewire_data->ow_gpio))
-		sysfs_remove_file(&pdev->dev.kobj, &dev_attr_ow_gpio.attr);
+	sysfs_remove_file(p, &dev_attr_ow_gpio.attr);
 onewire_sysfs_ow_gpio_err:
 	device_destroy(onewire_class, onewire_major);
 onewire_interface_dev_create_err:
@@ -495,7 +395,7 @@ onewire_interface_dev_create_err:
 onewire_ow_gpio_err:
 onewire_pinctrl_err:
 onewire_parse_dt_err:
-	kfree(onewire_data);
+	g_onewire_data = NULL;
 	return retval;
 }
 
@@ -503,11 +403,12 @@ static int onewire_gpio_remove(struct platform_device *pdev)
 {
 	struct onewire_gpio_data *onewire_data = platform_get_drvdata(pdev);
 
-	if (gpio_is_valid(onewire_data->ow_gpio)) {
-		sysfs_remove_file(&pdev->dev.kobj, &dev_attr_ow_gpio.attr);
-		gpio_free(onewire_data->ow_gpio);
-	}
-	kfree(onewire_data);
+	onewire_gpio_detected = false;
+	sysfs_remove_link(&onewire_data->dev->kobj, "pltdev");
+	sysfs_remove_file(&onewire_data->dev->kobj, &dev_attr_ow_gpio.attr);
+	device_destroy(onewire_class, onewire_major);
+	gpio_free(onewire_data->ow_gpio);
+	g_onewire_data = NULL;
 
 	return 0;
 }
