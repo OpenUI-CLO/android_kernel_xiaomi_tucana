@@ -2412,8 +2412,10 @@ static ssize_t gtp_selftest_write(struct file *file, const char __user *buf,
 				size_t count, loff_t *pos)
 {
 	int retval = 0;
-	char tmp[6];
+	char tmp[8] = { 0 };
 
+	if (count >= sizeof(tmp))
+		return -EINVAL;
 	if (copy_from_user(tmp, buf, count)) {
 		retval = -EFAULT;
 		goto out;
@@ -2714,11 +2716,13 @@ static int gtp_set_cur_value(int gtp_mode, int gtp_value)
 		return 0;
 	}
 
-	xiaomi_touch_interfaces.touch_mode[gtp_mode][SET_CUR_VALUE] = gtp_value;
-	if (gtp_mode >= Touch_Mode_NUM && gtp_mode < 0) {
+	if (gtp_mode >= Touch_Mode_NUM || gtp_mode < 0) {
 		ts_err("gtp mode is error:%d", gtp_mode);
 		return -EINVAL;
-	} else if (xiaomi_touch_interfaces.touch_mode[gtp_mode][SET_CUR_VALUE] >
+	}
+
+	xiaomi_touch_interfaces.touch_mode[gtp_mode][SET_CUR_VALUE] = gtp_value;
+	if (xiaomi_touch_interfaces.touch_mode[gtp_mode][SET_CUR_VALUE] >
 			xiaomi_touch_interfaces.touch_mode[gtp_mode][GET_MAX_VALUE]) {
 
 		xiaomi_touch_interfaces.touch_mode[gtp_mode][SET_CUR_VALUE] =

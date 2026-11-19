@@ -318,8 +318,8 @@ static int fts_open(struct inode *inode, struct file *file)
  * the answer content and format strictly depend on the cmd executed. In general can be: an HEX string or a byte array (e.g in case of 0xF- commands) \n
  * } = end byte \n
  */
-static ssize_t fts_driver_test_write(struct file *file, const char __user *buf,
-				     size_t count, loff_t *pos)
+static ssize_t __fts_driver_test_write(struct file *file, const char __user *buf,
+				       size_t count, loff_t *pos)
 {
 	int numberParam = 0;
 	struct fts_ts_info *info = dev_get_drvdata(getDev());
@@ -465,7 +465,7 @@ static ssize_t fts_driver_test_write(struct file *file, const char __user *buf,
 		case CMD_GETLIMITSFILE:
 			if (count - 2 - 1 > 1) {
 				numberParam = 2;
-				sscanf(p, "%100s", path);
+				sscanf(p, "%99s", path);
 			}
 			break;
 
@@ -2399,6 +2399,15 @@ ERROR:
 	if (cmd)
 		kfree(cmd);
 	return count;
+}
+
+/* [openui] pbuf and funcToTest are VLAs sized by count */
+static ssize_t fts_driver_test_write(struct file *file, const char __user *buf,
+				     size_t count, loff_t *pos)
+{
+	if (count == 0 || count > 1024)
+		return -EINVAL;
+	return __fts_driver_test_write(file, buf, count, pos);
 }
 
 /** @}*/

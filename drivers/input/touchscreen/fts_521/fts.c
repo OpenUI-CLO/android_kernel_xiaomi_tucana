@@ -1219,7 +1219,7 @@ static ssize_t stm_fts_cmd_store(struct device *dev,
 	memset(typeOfComand, 0, CMD_STR_LEN * sizeof(u32));
 
 	logError(1, "%s \n", tag);
-	for (n = 0; n < (count + 1) / 3; n++) {
+	for (n = 0; n < (count + 1) / 3 && n < CMD_STR_LEN; n++) {
 		sscanf(p, "%02X ", &typeOfComand[n]);
 		p += 3;
 		logError(1, "%s typeOfComand[%d] = %02X \n", tag, n,
@@ -1684,7 +1684,7 @@ static ssize_t fts_lockdown_store(struct device *dev,
 
 	memset(typeOfComand, 0, CMD_STR_LEN * sizeof(u32));
 	logError(1, "%s \n", tag);
-	for (n = 0; n < (count + 1) / 3; n++) {
+	for (n = 0; n < (count + 1) / 3 && n < CMD_STR_LEN; n++) {
 		sscanf(p, "%02X ", &typeOfComand[n]);
 		p += 3;
 		logError(1, "%s command_sequence[%d] = %02X\n", tag, n,
@@ -6871,8 +6871,10 @@ static ssize_t fts_selftest_write(struct file *file, const char __user *buf,
 				  size_t count, loff_t *pos)
 {
 	int retval = 0;
-	char tmp[6];
+	char tmp[8] = { 0 };
 
+	if (count >= sizeof(tmp))
+		return -EINVAL;
 	if (copy_from_user(tmp, buf, count)) {
 		retval = -EFAULT;
 		goto out;

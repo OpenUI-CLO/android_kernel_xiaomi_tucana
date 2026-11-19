@@ -1158,7 +1158,7 @@ static ssize_t goodix_sysfs_fwsize_store(struct goodix_ext_module *module,
 	if (!fw_ctrl)
 		return -EINVAL;
 
-	if (sscanf(buf, "%zu", &size) < 0 || !size) {
+	if (sscanf(buf, "%zu", &size) != 1 || !size || size > (1 << 20)) {
 		ts_err("Failed to get fwsize");
 		return -EFAULT;
 	}

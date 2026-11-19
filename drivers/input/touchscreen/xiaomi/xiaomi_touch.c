@@ -46,17 +46,23 @@ static long xiaomi_touch_dev_ioctl(struct file *file, unsigned int cmd,
 	int buf[MAX_BUF_SIZE] = {0,};
 	struct xiaomi_touch_pdata *pdata = file->private_data;
 	void __user *argp = (void __user *) arg;
-	struct xiaomi_touch_interface *touch_data = pdata->touch_data;
-	struct xiaomi_touch *dev = pdata->device;
+	struct xiaomi_touch_interface *touch_data;
+	struct xiaomi_touch *dev;
 	int user_cmd = _IOC_NR(cmd);
 
-	if (!pdata || !touch_data || !dev) {
+	if (!pdata || !pdata->touch_data || !pdata->device) {
 		MI_TOUCH_LOGE(1, "%s %s: invalid memory\n", MI_TAG, __func__);
 		return -ENOMEM;
 	}
+	touch_data = pdata->touch_data;
+	dev = pdata->device;
 
 	mutex_lock(&dev->mutex);
-	ret = copy_from_user(&buf, (int __user *)argp, sizeof(buf));
+	if (copy_from_user(&buf, (int __user *)argp, sizeof(buf))) {
+		ret = -EFAULT;
+		goto out;
+	}
+	ret = 0;
 
 	MI_TOUCH_LOGI(1, "%s %s: cmd:%d, mode:%d, value:%d\n",
 		MI_TAG, __func__, user_cmd, buf[0], buf[1]);
@@ -90,7 +96,9 @@ static long xiaomi_touch_dev_ioctl(struct file *file, unsigned int cmd,
 			ret = touch_data->getModeAll(buf[0], buf);
 		break;
 	case SET_LONG_VALUE:
-		if (touch_data->setModeLongValue && buf[1] <= MAX_BUF_SIZE)
+		if (buf[1] < 0 || buf[1] > MAX_BUF_SIZE - 2)
+			ret = -EINVAL;
+		else if (touch_data->setModeLongValue)
 			ret = touch_data->setModeLongValue(buf[0], buf[1], &buf[2]);
 		break;
 	default:
@@ -100,11 +108,11 @@ static long xiaomi_touch_dev_ioctl(struct file *file, unsigned int cmd,
 	}
 
 	if (ret >= 0)
-		ret = copy_to_user((int __user *)argp, &buf, sizeof(buf));
+		ret = copy_to_user((int __user *)argp, &buf, sizeof(buf)) ? -EFAULT : 0;
 	else
 		MI_TOUCH_LOGE(1, "%s %s: can't get data from touch driver\n",
 			MI_TAG, __func__);
-
+out:
 	mutex_unlock(&dev->mutex);
 
 	return ret;
@@ -164,7 +172,7 @@ int xiaomitouch_register_modedata(struct xiaomi_touch_interface *data)
 	struct xiaomi_touch_interface *touch_data = NULL;
 
 	if (!touch_pdata)
-		ret = -ENOMEM;
+		return -ENOMEM;
 
 	touch_data = touch_pdata->touch_data;
 	MI_TOUCH_LOGI(1, "%s %s: \n", MI_TAG, __func__);
@@ -232,7 +240,7 @@ struct device_attribute *attr, const char *buf, size_t count)
 	unsigned int input;
 	struct xiaomi_touch_pdata *pdata = dev_get_drvdata(dev);
 
-	if (sscanf(buf, "%d", &input) < 0)
+	if (sscanf(buf, "%u", &input) != 1)
 			return -EINVAL;
 
 	if (pdata->touch_data->palm_sensor_write)
@@ -287,7 +295,7 @@ struct device_attribute *attr, const char *buf, size_t count)
 	unsigned int input;
 	struct xiaomi_touch_pdata *pdata = dev_get_drvdata(dev);
 
-	if (sscanf(buf, "%d", &input) < 0)
+	if (sscanf(buf, "%u", &input) != 1)
 			return -EINVAL;
 
 	if (pdata->touch_data->p_sensor_write)
@@ -314,9 +322,9 @@ static ssize_t xiaomi_touch_log_debug_show(struct device *dev,
 static ssize_t xiaomi_touch_log_debug_store(struct device *dev,
 	struct device_attribute *attr, const char *buf, size_t count)
 {
-	u8 input = 0;
+	unsigned int input = 0;
 	struct xiaomi_touch_pdata *pdata = dev_get_drvdata(dev);
-	if (sscanf(buf, "%d", &input) < 0)
+	if (sscanf(buf, "%u", &input) != 1 || input > U8_MAX)
 			return -EINVAL;
 	if (!pdata) {
 		MI_TOUCH_LOGE(1, "%s %s: xiaomi touch pdata is null\n",
