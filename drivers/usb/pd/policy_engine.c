@@ -4801,11 +4801,18 @@ static ssize_t request_vdm_cmd_store(struct device *dev,
 {
 	struct usbpd *pd = dev_get_drvdata(dev);
 	int cmd, ret;
-	unsigned char buffer[64];
-	unsigned char data[32];
+	char buffer[65] = {0};
+	unsigned char data[32] = {0};
 	int count;
 
-	ret = sscanf(buf, "%d,%s\n", &cmd, buffer);
+	/*
+	 * [openui] "%s" had no width: a long write overflowed buffer[64]
+	 * on the stack, and data[32] after it. 64 hex digits fill data.
+	 */
+	ret = sscanf(buf, "%d,%64s", &cmd, buffer);
+	if (ret != 2 || cmd < USBPD_UVDM_CHARGER_VERSION ||
+			cmd > USBPD_UVDM_REMOVE_COMPENSATION)
+		return -EINVAL;
 
 	usbpd_dbg(&pd->dev, "%s:cmd:%d, buffer:%s\n", __func__, cmd, buffer);
 
