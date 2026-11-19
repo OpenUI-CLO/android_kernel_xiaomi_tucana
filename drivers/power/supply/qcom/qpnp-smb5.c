@@ -4163,6 +4163,14 @@ static int smb5_show_charger_status(struct smb5 *chip)
 
 struct usbpd *smb_get_usbpd(void)
 {
+	/*
+	 * [openui] __smbchg is only set at the end of a good probe and
+	 * cleared on remove; chg->pd is an error pointer when the
+	 * lookup of qcom,usbpd-phandle failed
+	 */
+	if (!__smbchg || IS_ERR_OR_NULL(__smbchg->pd))
+		return NULL;
+
 	return __smbchg->pd;
 }
 EXPORT_SYMBOL(smb_get_usbpd);
@@ -4209,9 +4217,6 @@ static int smb5_probe(struct platform_device *pdev)
 		pr_err("Couldn't parse device tree rc=%d\n", rc);
 		return rc;
 	}
-
-	if (chg->use_bq_pump)
-		__smbchg = chg;
 
 	if (alarmtimer_get_rtcdev())
 		alarm_init(&chg->lpd_recheck_timer, ALARM_REALTIME,
@@ -4375,6 +4380,10 @@ static int smb5_probe(struct platform_device *pdev)
 	if (chg->dcin_uusb_over_gpio_en && gpio_is_valid(chg->micro_usb_gpio))
 		smb_micro_usb_irq_handler(chg->micro_usb_irq, chg);
 
+	/* [openui] for smb_get_usbpd(), only after a good probe */
+	if (chg->use_bq_pump)
+		__smbchg = chg;
+
 	pr_info("QPNP SMB5 probed successfully\n");
 
 	return rc;
@@ -4392,6 +4401,9 @@ static int smb5_remove(struct platform_device *pdev)
 {
 	struct smb5 *chip = platform_get_drvdata(pdev);
 	struct smb_charger *chg = &chip->chg;
+
+	if (__smbchg == chg)
+		__smbchg = NULL;
 
 	/* force enable APSD */
 	smblib_masked_write(chg, USBIN_OPTIONS_1_CFG_REG,
