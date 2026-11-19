@@ -486,6 +486,15 @@ static int drv260x_init(struct drv260x_data *haptics)
 	else
 		pr_err("drv260x Activate...\n");
 
+	/*
+	 * [openui] Report the part: STATUS[7:5] reads 3 or 7 on a DRV2605
+	 * or DRV2605L, with the ROM libraries, and 4 or 6 on a DRV2604 or
+	 * DRV2604L, with the RAM that drv2604.bin fills.
+	 */
+	if (!regmap_read(haptics->regmap, DRV260X_STATUS, &cal_buf))
+		dev_info(&haptics->client->dev, "device id %u\n",
+			 cal_buf >> 5);
+
 	//error = regmap_write(haptics->regmap,
 	//                   DRV260X_RATED_VOLT, haptics->rated_voltage);
 	error = regmap_write(haptics->regmap, DRV260X_RATED_VOLT, 0x48);	// Max power 1.8v to motor
