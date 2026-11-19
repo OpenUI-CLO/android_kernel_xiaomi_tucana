@@ -4024,7 +4024,18 @@ static int dsi_panel_parse_mi_config(struct dsi_panel *panel,
 
  	rc = of_property_read_u32(of_node,
 			"mi,mdss-dsi-panel-dc-threshold", &panel->dc_threshold);
-	if (rc) {
+	/*
+	 * With DC dimming on, dc_skip_set_backlight() drops the backlight
+	 * levels below dc_threshold. MIUI R's stock kernel has no such
+	 * logic, so only a panel that declares a DC threshold or type
+	 * gets one.
+	 */
+	if (!of_find_property(of_node,
+			"mi,mdss-dsi-panel-dc-threshold", NULL) &&
+	    !of_find_property(of_node, "mi,mdss-dsi-panel-dc-type", NULL)) {
+		panel->dc_threshold = 0;
+		pr_info("no dc backlight threshold\n");
+	} else if (rc) {
 		panel->dc_threshold = 488;
 		pr_info("default dc backlight threshold is %d\n", panel->dc_threshold);
 	} else {
