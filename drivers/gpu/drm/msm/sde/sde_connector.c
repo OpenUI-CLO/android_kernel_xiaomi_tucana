@@ -2182,7 +2182,7 @@ static irqreturn_t esd_err_irq_handle(int irq, void *data)
 	bool panel_on = false;
 	char err_irq_gpio_value = 1;
 
-	if (!c_conn && !c_conn->display) {
+	if (!c_conn || !c_conn->display) {
 		SDE_DEFERRED_ERROR("not able to get connector object\n");
 		return IRQ_HANDLED;
 	}
