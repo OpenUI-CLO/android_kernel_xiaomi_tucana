@@ -61,6 +61,7 @@
 
 		qcom,dispparam-enabled;
 		qcom,mdss-dsi-panel-fod-dimlayer-enabled;
+		qcom,mdss-dsi-panel-fod-skip-nolp;
 		qcom,mdss-panel-on-dimming-delay = <200>;
 		/* IRQF_ONESHOT | IRQF_TRIGGER_FALLING */
 		qcom,esd-err-irq-gpio = <&tlmm 32 0x2002>;
