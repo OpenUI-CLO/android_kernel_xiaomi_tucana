@@ -3226,6 +3226,11 @@ int smblib_set_prop_system_temp_level(struct smb_charger *chg,
 
 	chg->system_temp_level = val->intval;
 
+	/* [openui] the top level stops charging, with or without the BQ pump */
+	if (chg->system_temp_level == chg->thermal_levels)
+		return vote(chg->chg_disable_votable,
+			THERMAL_DAEMON_VOTER, true, 0);
+
 	if (!chg->use_bq_pump) {
 		if (chg->system_temp_level >= (chg->thermal_levels - 1)) {
 			if (!chg->cp_disable_votable)
