@@ -292,6 +292,18 @@ config IR_SPI
 	  To compile this driver as a module, choose M here: the module will be
 	  called ir-spi.
 
+config IR_SPI_XIAOMI
+	tristate "Xiaomi SPI IR LED (/dev/ir_spi)"
+	depends on SPI && OF
+	---help---
+	  Say Y if you want to use the IR LED on the SPI bus of Xiaomi phones
+	  through Xiaomi's interface: a misc device, /dev/ir_spi, that takes
+	  the raw bit stream for the bus. It binds the "ir-spi" compatible;
+	  the upstream driver (IR_SPI) binds "ir-spi-led" and uses LIRC.
+
+	  To compile this driver as a module, choose M here: the module will be
+	  called ir-spi-xiaomi.
+
 config IR_STREAMZAP
 	tristate "Streamzap PC Remote IR Receiver"
 	depends on USB_ARCH_HAS_HCD
