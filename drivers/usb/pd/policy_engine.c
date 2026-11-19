@@ -5006,14 +5006,20 @@ static void usbpd_mi_vdm_received_cb(struct usbpd_svid_handler *hdlr, u32 vdm_hd
 
 	switch (cmd) {
 	case USBPD_UVDM_CHARGER_VERSION:
+		if (num_vdos < 1) /* [openui] no data object */
+			break;
 		pd->vdm_data.ta_version = vdos[0];
 		usbpd_dbg(&pd->dev, "ta_version:%x\n", pd->vdm_data.ta_version);
 		break;
 	case USBPD_UVDM_CHARGER_TEMP:
+		if (num_vdos < 1) /* [openui] no data object */
+			break;
 		pd->vdm_data.ta_temp = (vdos[0] & 0xFFFF) * 10;
 		usbpd_dbg(&pd->dev, "pd->vdm_data.ta_temp:%d\n", pd->vdm_data.ta_temp);
 		break;
 	case USBPD_UVDM_CHARGER_VOLTAGE:
+		if (num_vdos < 1) /* [openui] no data object */
+			break;
 		pd->vdm_data.ta_voltage = (vdos[0] & 0xFFFF) * 10;
 		pd->vdm_data.ta_voltage *= 1000; /*V->mV*/
 		usbpd_dbg(&pd->dev, "ta_voltage:%d\n", pd->vdm_data.ta_voltage);
@@ -5035,17 +5041,20 @@ static void usbpd_mi_vdm_received_cb(struct usbpd_svid_handler *hdlr, u32 vdm_hd
 		usb_current = val.intval / 1000;
 		usbpd_dbg(&pd->dev, "usb current now:%d\n", usb_current);
 
+		if (usb_current <= 0)
+			break;
 		r_cable = (pd->vdm_data.ta_voltage - usb_voltage) / usb_current;
 		usbpd_dbg(&pd->dev, "usb r_cable now:%dmohm\n", r_cable);
 		break;
 	case USBPD_UVDM_SESSION_SEED:
-		for (i = 0; i < num_vdos; i++) {
+		/* [openui] at most USBPD_UVDM_SS_LEN words from the charger */
+		for (i = 0; i < num_vdos && i < USBPD_UVDM_SS_LEN; i++) {
 			pd->vdm_data.s_secert[i] = vdos[i];
 			usbpd_dbg(&pd->dev, "usbpd s_secert vdos[%d]=0x%x", i, vdos[i]);
 		}
 		break;
 	case USBPD_UVDM_AUTHENTICATION:
-		for (i = 0; i < num_vdos; i++) {
+		for (i = 0; i < num_vdos && i < USBPD_UVDM_SS_LEN; i++) {
 			pd->vdm_data.digest[i] = vdos[i];
 			usbpd_dbg(&pd->dev, "usbpd digest[%d]=0x%x", i, vdos[i]);
 		}
