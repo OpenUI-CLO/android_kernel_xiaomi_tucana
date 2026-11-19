@@ -399,8 +399,9 @@ static void qusb_phy_get_tune1_param(struct qusb_phy *qphy)
 	bit_mask = (bit_mask << qphy->efuse_num_of_bits) - 1;
 
 	/*
-	 * For 8nm zero is treated as a valid efuse value and driver
-	 * should program the tune1 reg based on efuse value
+	 * An efuse value of zero keeps the high nibble of TUNE1 from the
+	 * DT init sequence, as in the stock kernel of tucana: its DT sets
+	 * 0x07 for device mode and 0x37 for host mode on that assumption.
 	 */
 	qphy->tune_val = readl_relaxed(qphy->efuse_reg);
 	pr_debug("%s(): bit_mask:%d efuse based tune1 value:0x%08x\n",
@@ -452,8 +453,10 @@ static void qusb_phy_get_tune1_param(struct qusb_phy *qphy)
 		}
 	}
 	reg = readb_relaxed(qphy->base + qphy->phy_reg[PORT_TUNE1]);
-	reg = reg & 0x0f;
-	reg |= (qphy->tune_val << 4);
+	if (qphy->tune_val) {
+		reg = reg & 0x0f;
+		reg |= (qphy->tune_val << 4);
+	}
 
 	qphy->tune_val = reg;
 }
