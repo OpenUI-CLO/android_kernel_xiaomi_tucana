@@ -1150,7 +1150,6 @@ static enum power_supply_property smb5_usb_props[] = {
 	POWER_SUPPLY_PROP_SKIN_HEALTH,
 	POWER_SUPPLY_PROP_APSD_RERUN,
 	POWER_SUPPLY_PROP_APSD_TIMEOUT,
-	POWER_SUPPLY_PROP_APDO_MAX,
 };
 
 static int smb5_usb_get_prop(struct power_supply *psy,
@@ -1537,7 +1536,6 @@ static int smb5_usb_prop_is_writeable(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_PD_REMOVE_COMPENSATION:
 	case POWER_SUPPLY_PROP_VBUS_DISABLE:
 	case POWER_SUPPLY_PROP_APSD_RERUN:
-	case POWER_SUPPLY_PROP_APDO_MAX:
 		return 1;
 	default:
 		break;
