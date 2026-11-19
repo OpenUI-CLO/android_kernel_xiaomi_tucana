@@ -7317,7 +7317,7 @@ static int fts_probe(struct spi_device *client)
 	if (retval < 0) {
 		MI_TOUCH_LOGE(1, "%s %s: Failed to set up GPIOs\n", VENDOR_TAG, __func__);
 		error = retval;
-		goto ProbeErrorExit_2;
+		goto ProbeErrorExit_4;
 	}
 	MI_TOUCH_LOGN(1, "%s %s: Pinctrl Init!\n", VENDOR_TAG, __func__);
 	error = fts_pinctrl_init(info);
@@ -7699,12 +7699,12 @@ ProbeErrorExit_7:
 	fts_secure_remove(info);
 #endif
 #ifdef CONFIG_I2C_BY_DMA
-	if (info->dma_buf)
-		kfree(info->dma_buf);
-	if (info->dma_buf->rdBuf)
+	if (info->dma_buf) {
 		kfree(info->dma_buf->rdBuf);
-	if (info->dma_buf->wrBuf)
 		kfree(info->dma_buf->wrBuf);
+		kfree(info->dma_buf);
+		info->dma_buf = NULL;
+	}
 #endif
 #ifdef CONFIG_DRM
 	drm_unregister_client(&info->notifier);
@@ -7727,6 +7727,7 @@ ProbeErrorExit_2:
 	fts_get_reg(info, false);
 
 ProbeErrorExit_1:
+	fts_info = NULL;
 	kfree(info);
 
 ProbeErrorExit_0:

@@ -3195,6 +3195,7 @@ static int goodix_ts_probe(struct platform_device *pdev)
 	return 0;
 
 out:
+	goodix_ts_sysfs_exit(core_data);
 	goodix_ts_power_off(core_data);
 	backlight_unregister_notifier(&core_data->bl_notifier);
 	ts_info("goodix_ts_probe OUT, r:%d", r);
