@@ -1447,11 +1447,18 @@ static int smblib_notifier_call(struct notifier_block *nb,
 			}
 			chg->batt_verified = pval.intval;
 			pr_err("batt_verified =%d\n", chg->batt_verified);
-			schedule_work(&chg->batt_verify_update_work);
 #endif
+			mod_delayed_work(system_wq,
+					&chg->batt_verify_update_work, 0);
 			schedule_work(&chg->bms_update_work);
 		}
 	}
+
+	/* [openui] D11b: the battery temperature gates the lifted limit */
+	if (!strcmp(psy->desc->name, "battery") &&
+			ev == PSY_EVENT_PROP_CHANGED)
+		mod_delayed_work(system_wq,
+				&chg->batt_verify_update_work, 0);
 
 	if (chg->jeita_configured == JEITA_CFG_NONE)
 		schedule_work(&chg->jeita_update_work);
@@ -9663,13 +9670,103 @@ check_next:
 				msecs_to_jiffies(recheck_time));
 }
 
+/*
+ * [openui] BATT_VERIFY_VOTER holds a pack the DS28E16 did not authenticate
+ * at mi,fcc-batt-unverify-ua (2 A). It used to be removed for good once
+ * the pack was verified; now it is voted both ways from here, on each
+ * change of bms and of battery. The user may lift it for a pack that is
+ * not authenticated (D11b, battery/unverified_full_current, off at boot),
+ * and only while software JEITA votes the charge current, with a profile
+ * that is not the generic one of of_batterydata.c, and with the pack
+ * between 15.1 and 48.0 degC: the 5.9 A row of tucana's JEITA table.
+ * Below it the 2 A are kept, and above it too, as JEITA only goes down
+ * to 2.8 A there and does not stop charging over 58 degC. Getting back
+ * into the range needs 0.5 degC more, as JEITA does. While the limit is
+ * lifted, it is also checked every 5 s. Nothing else changes: fast full
+ * charge still needs an authenticated pack (smblib_set_fastcharge_mode()),
+ * and the float voltage, JEITA, step charging, the thermal limits and
+ * the charge pump limits are left as they are.
+ */
+#define UNVERIFIED_FCC_TEMP_MIN		151	/* decidegC */
+#define UNVERIFIED_FCC_TEMP_MAX		480
+#define UNVERIFIED_FCC_TEMP_HYST	5
+#define UNVERIFIED_FCC_RECHECK_MS	5000
+#define GENERIC_BATT_TYPE		"itech_3000mah"
+
+static bool smblib_unverified_fcc_can_lift(struct smb_charger *chg)
+{
+	union power_supply_propval pval = {0, };
+	int hyst = chg->unverified_fcc_lifted ? 0 : UNVERIFIED_FCC_TEMP_HYST;
+
+	if (!chg->sw_jeita_enabled ||
+			!is_client_vote_enabled(chg->fcc_votable, JEITA_VOTER))
+		return false;
+
+	if (smblib_get_prop_from_bms(chg, POWER_SUPPLY_PROP_BATTERY_TYPE,
+				&pval) < 0 || !pval.strval ||
+			!strcmp(pval.strval, GENERIC_BATT_TYPE))
+		return false;
+
+	if (smblib_get_prop_from_bms(chg, POWER_SUPPLY_PROP_TEMP, &pval) < 0)
+		return false;
+
+	return pval.intval >= UNVERIFIED_FCC_TEMP_MIN + hyst &&
+		pval.intval <= UNVERIFIED_FCC_TEMP_MAX - hyst;
+}
+
 static void smblib_batt_verify_update_work(struct work_struct *work)
 {
 	struct smb_charger *chg = container_of(work, struct smb_charger,
-			batt_verify_update_work);
+			batt_verify_update_work.work);
+	bool lift;
 
-	if (chg->batt_verified)
-		vote(chg->fcc_votable, BATT_VERIFY_VOTER, false, 0);
+	if (chg->batt_unverify_fcc_ua <= 0 || !chg->fcc_votable)
+		return;
+
+	lift = !chg->batt_verified && chg->unverified_full_current &&
+		smblib_unverified_fcc_can_lift(chg);
+
+	if (lift != chg->unverified_fcc_lifted) {
+		chg->unverified_fcc_lifted = lift;
+		if (lift)
+			pr_warn("%s: unverified battery pack: %d uA limit lifted on user request, fast full charge stays off\n",
+				chg->name, chg->batt_unverify_fcc_ua);
+		else if (!chg->batt_verified)
+			pr_warn("%s: unverified battery pack: charge current limited to %d uA again\n",
+				chg->name, chg->batt_unverify_fcc_ua);
+		if (chg->batt_psy)
+			power_supply_changed(chg->batt_psy);
+	}
+
+	vote(chg->fcc_votable, BATT_VERIFY_VOTER,
+		!chg->batt_verified && !lift, chg->batt_unverify_fcc_ua);
+
+	if (lift)
+		schedule_delayed_work(&chg->batt_verify_update_work,
+				msecs_to_jiffies(UNVERIFIED_FCC_RECHECK_MS));
+}
+
+int smblib_get_unverified_full_current(struct smb_charger *chg)
+{
+	/* 0: off; 1: on, the limit is not lifted; 2: on and lifted */
+	if (!chg->unverified_full_current)
+		return 0;
+	return chg->unverified_fcc_lifted ? 2 : 1;
+}
+
+int smblib_set_unverified_full_current(struct smb_charger *chg, int val)
+{
+	if (val != 0 && val != 1)
+		return -EINVAL;
+
+	if (chg->unverified_full_current != !!val)
+		pr_warn("%s: full charge current for an unverified battery pack %s by %s[%d]\n",
+			chg->name, val ? "allowed" : "disallowed",
+			current->comm, task_pid_nr(current));
+	chg->unverified_full_current = !!val;
+	mod_delayed_work(system_wq, &chg->batt_verify_update_work, 0);
+	flush_delayed_work(&chg->batt_verify_update_work);
+	return 0;
 }
 
 static int smblib_create_votables(struct smb_charger *chg)
@@ -9856,7 +9953,8 @@ int smblib_init(struct smb_charger *chg)
 	INIT_DELAYED_WORK(&chg->bb_removal_work, smblib_bb_removal_work);
 	INIT_DELAYED_WORK(&chg->lpd_ra_open_work, smblib_lpd_ra_open_work);
 	INIT_DELAYED_WORK(&chg->lpd_detach_work, smblib_lpd_detach_work);
-	INIT_WORK(&chg->batt_verify_update_work, smblib_batt_verify_update_work);
+	INIT_DELAYED_WORK(&chg->batt_verify_update_work,
+					smblib_batt_verify_update_work);
 	INIT_DELAYED_WORK(&chg->raise_qc3_vbus_work, smblib_raise_qc3_vbus_work);
 	INIT_DELAYED_WORK(&chg->charger_type_recheck, smblib_charger_type_recheck);
 	INIT_DELAYED_WORK(&chg->status_report_work, smblib_status_report_work);
@@ -10043,7 +10141,7 @@ int smblib_deinit(struct smb_charger *chg)
 		cancel_delayed_work_sync(&chg->bb_removal_work);
 		cancel_delayed_work_sync(&chg->lpd_ra_open_work);
 		cancel_delayed_work_sync(&chg->lpd_detach_work);
-		cancel_work_sync(&chg->batt_verify_update_work);
+		cancel_delayed_work_sync(&chg->batt_verify_update_work);
 		cancel_delayed_work_sync(&chg->raise_qc3_vbus_work);
 		cancel_delayed_work_sync(&chg->charger_type_recheck);
 		cancel_delayed_work_sync(&chg->status_report_work);

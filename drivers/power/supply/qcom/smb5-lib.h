@@ -532,6 +532,10 @@ struct smb_charger {
 	int			*weak_chg_icl_ua;
 	bool			pd_not_supported;
 	bool			batt_verified;
+	/* [openui] D11b: full charge current for an unverified pack */
+	int			batt_unverify_fcc_ua;
+	bool			unverified_full_current;
+	bool			unverified_fcc_lifted;
 
 	/* locks */
 	struct mutex		smb_lock;
@@ -606,7 +610,7 @@ struct smb_charger {
 	struct delayed_work	pl_enable_work;
 	struct delayed_work	uusb_otg_work;
 	struct delayed_work	bb_removal_work;
-	struct work_struct	batt_verify_update_work;
+	struct delayed_work	batt_verify_update_work;
 	struct delayed_work	raise_qc3_vbus_work;
 	struct delayed_work	lpd_ra_open_work;
 	struct delayed_work	lpd_detach_work;
@@ -1099,6 +1103,8 @@ int smblib_set_vbus_disable(struct smb_charger *chg,
 					bool disable);
 int smblib_set_fastcharge_mode(struct smb_charger *chg, bool enable);
 int smblib_get_fastcharge_mode(struct smb_charger *chg);
+int smblib_get_unverified_full_current(struct smb_charger *chg);
+int smblib_set_unverified_full_current(struct smb_charger *chg, int val);
 int smb5_config_iterm(struct smb_charger *chg, int hi_thresh, int low_thresh);
 
 int smblib_dp_dm_bq(struct smb_charger *chg, int val);

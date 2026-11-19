@@ -564,6 +564,8 @@ static int smb5_parse_dt(struct smb5 *chip)
 	if (rc < 0)
 		chip->dt.batt_unverify_fcc_ua = -EINVAL;
 
+	chg->batt_unverify_fcc_ua = chip->dt.batt_unverify_fcc_ua;
+
 	rc = of_property_read_u32(node,
 				"qcom,fv-max-uv", &chip->dt.batt_profile_fv_uv);
 	if (rc < 0)
@@ -2115,6 +2117,7 @@ static enum power_supply_property smb5_batt_props[] = {
 	POWER_SUPPLY_PROP_CAPACITY_LEVEL,
 	POWER_SUPPLY_PROP_TIME_TO_FULL_NOW,
 	POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN,
+	POWER_SUPPLY_PROP_UNVERIFIED_FULL_CURRENT,
 };
 
 #define DEBUG_ACCESSORY_TEMP_DECIDEGC	250
@@ -2285,6 +2288,9 @@ static int smb5_batt_get_prop(struct power_supply *psy,
 		rc = smblib_get_prop_from_bms(chg,
 				 POWER_SUPPLY_PROP_CHARGE_FULL_DESIGN, val);
 		break;
+	case POWER_SUPPLY_PROP_UNVERIFIED_FULL_CURRENT:
+		val->intval = smblib_get_unverified_full_current(chg);
+		break;
 	default:
 		pr_err("batt power supply prop %d not supported\n", psp);
 		return -EINVAL;
@@ -2429,6 +2435,9 @@ static int smb5_batt_set_prop(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_SLOWLY_CHARGING:
 			rc = smblib_set_prop_battery_slowly_charging(chg, val);
 		break;
+	case POWER_SUPPLY_PROP_UNVERIFIED_FULL_CURRENT:
+		rc = smblib_set_unverified_full_current(chg, val->intval);
+		break;
 	default:
 		rc = -EINVAL;
 	}
@@ -2455,6 +2464,7 @@ static int smb5_batt_prop_is_writeable(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_BATTERY_CHARGING_ENABLED:
 	case POWER_SUPPLY_PROP_BATTERY_CHARGING_LIMITED:
 	case POWER_SUPPLY_PROP_SLOWLY_CHARGING:
+	case POWER_SUPPLY_PROP_UNVERIFIED_FULL_CURRENT:
 		return 1;
 	default:
 		break;
