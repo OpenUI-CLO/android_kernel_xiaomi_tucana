@@ -478,7 +478,7 @@ alloc_iova_fast(struct iova_domain *iovad, unsigned long size,
 		unsigned long limit_pfn)
 {
 	bool flushed_rcache = false;
-	unsigned long iova_pfn;
+	unsigned long iova_pfn, flags;
 	struct iova *new_iova;
 
 	iova_pfn = iova_rcache_get(iovad, size, limit_pfn);
@@ -497,7 +497,9 @@ retry:
 		flushed_rcache = true;
 		for_each_online_cpu(cpu)
 			free_cpu_cached_iovas(cpu, iovad);
+		spin_lock_irqsave(&iovad->iova_rbtree_lock, flags);
 		iovad->cached32_node = NULL;
+		spin_unlock_irqrestore(&iovad->iova_rbtree_lock, flags);
 		goto retry;
 	}
 
