@@ -1016,6 +1016,15 @@ static int pd_select_pdo_for_bq(struct usbpd *pd, int pdo_pos, int uv, int ua)
 		return -ENOTSUPP;
 	}
 
+	/*
+	 * [openui] Can't sink more than 5V if VCONN is sourced from the
+	 * VBUS input: the check of pd_select_pdo(), which Xiaomi left
+	 * out of this copy for its charge pump manager
+	 */
+	if (pd->vconn_enabled && !pd->vconn_is_external &&
+			pd->requested_voltage > 5000000)
+		return -ENOTSUPP;
+
 	pd->requested_current = curr;
 	pd->requested_pdo = pdo_pos;
 
