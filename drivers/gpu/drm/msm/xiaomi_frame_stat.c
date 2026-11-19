@@ -44,7 +44,8 @@ void calc_fps(u64 duration, int input_event)
 	u64 fps, diff_us, diff, curr_fps;
 	static bool restore_fps;
 
-	if (!g_panel->dfps_caps.smart_fps_support || !fm_stat.enabled)
+	if (!g_panel || !g_panel->dfps_caps.smart_fps_support ||
+	    !fm_stat.enabled)
 		return;
 
 	if (input_event) {
