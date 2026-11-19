@@ -53,7 +53,7 @@
 ///
 /// Restrictions:
 ///  Key length limited to 32 bytes.
-///  Message Length is limited to 512 bytes.
+///  Message Length is limited to 128 bytes ([openui]; it was 512).
 ///
 /// @return
 /// TRUE - command successful @n
@@ -64,8 +64,11 @@ int sha3_256_hmac(unsigned char *key, int key_len, unsigned char *message, int m
 	int i;
 	unsigned char thash[256];
 	unsigned char tmac[256];
-	unsigned char cat_input_thash[1024];
-	unsigned char cat_input_final[1024];
+	/* [openui] sized for the pad and the longest message taken below */
+	unsigned char cat_input_thash[136 + 128];
+	unsigned char cat_input_final[136 + 32];
+	/* [openui] here, not in ucl_sha3_256(), so that it can be wiped */
+	ucl_sha3_ctx_t ctx;
 
 	int blocksize = 136;
 	int hashsize = 32;
@@ -80,7 +83,7 @@ int sha3_256_hmac(unsigned char *key, int key_len, unsigned char *message, int m
 		return 0;  // Not supported
 
 	// check for blocks too big
-	if (msg_len > 512)
+	if (msg_len > 128)
 		return 0;
 
 	// Loop through bytes of ipad/opad and XOR with key
@@ -95,15 +98,33 @@ int sha3_256_hmac(unsigned char *key, int key_len, unsigned char *message, int m
 	memcpy(cat_input_thash, ipad, blocksize);
 	memcpy(&cat_input_thash[blocksize], message, msg_len);
 
-	ucl_sha3_256(thash, cat_input_thash, blocksize + msg_len);
+	ucl_sha3_256_init(&ctx);
+	ucl_sha3_core(&ctx, cat_input_thash, blocksize + msg_len);
+	ucl_sha3_finish(thash, &ctx);
 
 	// return hash(opad || thash)
 	memcpy(cat_input_final, opad, blocksize);
 	memcpy(&cat_input_final[blocksize], thash, hashsize);
 
-	ucl_sha3_256(tmac, cat_input_final, blocksize + hashsize);
+	ucl_sha3_256_init(&ctx);
+	ucl_sha3_core(&ctx, cat_input_final, blocksize + hashsize);
+	ucl_sha3_finish(tmac, &ctx);
 
 	memcpy(mac, tmac, hashsize);
+
+	/*
+	 * [openui] The pads and both hash inputs carry the key, and it
+	 * could be recovered from the Keccak states that ucl_sha3_finish()
+	 * leaves in thash, tmac and ctx: the permutation is invertible
+	 * and the rest of the input is known.
+	 */
+	memzero_explicit(ipad, sizeof(ipad));
+	memzero_explicit(opad, sizeof(opad));
+	memzero_explicit(cat_input_thash, sizeof(cat_input_thash));
+	memzero_explicit(cat_input_final, sizeof(cat_input_final));
+	memzero_explicit(thash, sizeof(thash));
+	memzero_explicit(tmac, sizeof(tmac));
+	memzero_explicit(&ctx, sizeof(ctx));
 
 	return 1;
 }
