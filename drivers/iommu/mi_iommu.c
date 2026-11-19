@@ -39,6 +39,8 @@ static struct kmem_cache *iova_gap_cache;
 
 static struct iova_gap *alloc_iova_gap_mem(void)
 {
+	if (!iova_gap_cache)
+		return NULL;
 	return kmem_cache_alloc(iova_gap_cache, GFP_ATOMIC);
 }
 
@@ -87,7 +89,10 @@ static int __radix_tree_insert_rbnode(struct radix_tree_root *rdroot, unsigned l
 		    return -ENOMEM;
 
 		INIT_LIST_HEAD(gap_list);
-		radix_tree_insert(rdroot, index, gap_list);
+		if (radix_tree_insert(rdroot, index, gap_list)) {
+			kfree(gap_list);
+			return -ENOMEM;
+		}
 	}
 
 	list_add_tail(&gap->list, gap_list);
@@ -95,21 +100,63 @@ static int __radix_tree_insert_rbnode(struct radix_tree_root *rdroot, unsigned l
 	return 0;
 }
 
-static struct iova_gap *radix_tree_insert_rbnode(struct radix_tree_root *rdroot, unsigned long index, struct rb_node *prev)
+static int radix_tree_insert_rbnode(struct radix_tree_root *rdroot, unsigned long index, struct rb_node *prev)
 {
 	struct iova_gap *gap;
 
 	if (index && prev) {
 		gap = alloc_iova_gap_mem();
 		if (gap == NULL)
-			return NULL;
+			return -ENOMEM;
 		gap->node = prev;
 
-	    if (__radix_tree_insert_rbnode(rdroot, index, gap))
+		if (__radix_tree_insert_rbnode(rdroot, index, gap)) {
 			free_iova_gap_mem(gap);
+			return -ENOMEM;
+		}
 	}
 
-	return NULL;
+	return 0;
+}
+
+#define DROP_BATCH (16)
+
+/*
+ * The records must match the tree: every node followed by a gap has one
+ * record, indexed by the size of that gap. A record that can't be stored,
+ * or one that isn't where it should be, breaks that for good: a later
+ * merge computes the new index from the records it finds, so a node could
+ * keep a record with a stale index, which nothing deletes when the node is
+ * freed, and rdxtree_matched_gap() would then hand out a freed node.
+ * Rather than risk that, forget every record and let this domain go back
+ * to the allocator without best fit. Called with iova_rbtree_lock held.
+ */
+static void rdxtree_drop(struct iova_domain *iovad)
+{
+	struct radix_tree_root *rdroot = &iovad->rdroot;
+	void __rcu **slots[DROP_BATCH];
+	struct list_head *lists[DROP_BATCH];
+	unsigned long indices[DROP_BATCH];
+	unsigned int i, n;
+
+	iovad->best_fit = false;
+
+	while ((n = radix_tree_gang_lookup_slot(rdroot, slots, indices,
+						0, DROP_BATCH))) {
+		for (i = 0; i < n; i++)
+			lists[i] = radix_tree_deref_slot_protected(slots[i],
+						&iovad->iova_rbtree_lock);
+		for (i = 0; i < n; i++) {
+			struct iova_gap *gap, *tmp;
+
+			radix_tree_delete(rdroot, indices[i]);
+			list_for_each_entry_safe(gap, tmp, lists[i], list)
+				free_iova_gap_mem(gap);
+			kfree(lists[i]);
+		}
+	}
+
+	pr_warn_once("gap records lost, best fit disabled for an IOVA domain\n");
 }
 
 #ifdef CONFIG_ARM64_DMA_IOMMU_ALIGNMENT
@@ -147,7 +194,7 @@ struct rb_node *rdxtree_matched_gap(struct iova_domain *iovad,
 			unsigned long *limit_pfn, unsigned long size, bool size_aligned)
 {
 	struct radix_tree_root *rdroot;
-	struct list_head **ppgap_list;
+	struct list_head *ppgap_list[EXTEN_SIZE];
 	struct list_head *gap_list;
 	unsigned long limit_size;
 	int exten_size  = EXTEN_SIZE;
@@ -160,11 +207,6 @@ struct rb_node *rdxtree_matched_gap(struct iova_domain *iovad,
 		return NULL;
 
 	rdroot = &iovad->rdroot;
-
-	ppgap_list = kzalloc(exten_size * sizeof(struct list_head), GFP_ATOMIC);
-	if (!ppgap_list) {
-		return NULL;
-	}
 
 	exten_size = radix_tree_gang_lookup(rdroot, (void **)ppgap_list, size, exten_size);
 
@@ -196,14 +238,11 @@ struct rb_node *rdxtree_matched_gap(struct iova_domain *iovad,
 				 */
 				if ((iova_prev->pfn_hi + size + pad_size) < limit_size) {
 					*limit_pfn = limit_size;
-					kfree(ppgap_list);
 					return gap->node;
 				}
 			}
 		}
 	}
-
-	kfree(ppgap_list);
 
 	return NULL;
 }
@@ -249,13 +288,16 @@ int rdxtree_update_gap(struct iova_domain *iovad,
 		gap = radix_tree_delete_rbnode(rdroot, gap_index, prev);
 		if (gap)
 			free_iova_gap_mem(gap);
+		else if (gap_index)
+			goto drop;
 	}
 
 	// caculate prev gap
 	if (iova_new && iova_prev) {
 		gap_index = iova_new->pfn_lo - iova_prev->pfn_hi - 1;
 		if (gap_index) {
-			radix_tree_insert_rbnode(rdroot, gap_index, prev);
+			if (radix_tree_insert_rbnode(rdroot, gap_index, prev))
+				goto drop;
 		}
 	}
 
@@ -268,11 +310,16 @@ int rdxtree_update_gap(struct iova_domain *iovad,
 		}
 
 		if (gap_index) {
-			radix_tree_insert_rbnode(rdroot, gap_index, new);
+			if (radix_tree_insert_rbnode(rdroot, gap_index, new))
+				goto drop;
 		}
 	}
 
     return 0;
+
+drop:
+	rdxtree_drop(iovad);
+	return -ENOMEM;
 }
 
 /**
@@ -317,6 +364,8 @@ int rdxtree_insert_gap(struct iova_domain *iovad, struct rb_node *free)
 		if (gap) {
 			gap_index_new += gap_index;
 			free_iova_gap_mem(gap);
+		} else if (gap_index) {
+			goto drop;
 		}
 	}
 
@@ -331,14 +380,22 @@ int rdxtree_insert_gap(struct iova_domain *iovad, struct rb_node *free)
 	if (gap) {
 		gap_index_new += gap_index;
 		free_iova_gap_mem(gap);
+	} else if (gap_index) {
+		goto drop;
 	}
 
 	// add new
 	if (iova_prev) {
-		radix_tree_insert_rbnode(rdroot, gap_index_new, &(iova_prev->node));
+		if (radix_tree_insert_rbnode(rdroot, gap_index_new,
+					     &(iova_prev->node)))
+			goto drop;
 	}
 
 	return 0;
+
+drop:
+	rdxtree_drop(iovad);
+	return -ENOMEM;
 }
 
 // for debug
