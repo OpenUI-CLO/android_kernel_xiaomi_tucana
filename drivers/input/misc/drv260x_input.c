@@ -208,6 +208,11 @@
 #define DRV260X_AUTOCAL_TIME_1000MS		(3 << 4)
 
 #define DRV2604_MAGIC	0x2604
+/*
+ * [openui] The driver reads the durations of waveforms 1 to 12 (four
+ * effects at three strengths), so the firmware must describe 12 or more.
+ */
+#define DRV2604_FW_MIN_EFFECTS	12
 #define	WORK_IDLE					0x00
 #define WORK_RTP			      	0x06
 #define WORK_CALIBRATION	      	0x07
@@ -749,6 +754,19 @@ static void android_haptics_play(struct work_struct *work)
 		    haptics->work_mode == DRV260X_HAPTIC_ACTIVATE_RAM_MODE) {
 			//pr_err("Start to play effect vibrating.\n");
 
+			/*
+			 * [openui] upload_effect() sets effect_type and
+			 * work_mode before it checks that drv2604.bin has
+			 * loaded, so a periodic effect that it refused leaves
+			 * this branch selected for the next playback, of
+			 * whichever effect. Without the firmware, pEffDuration
+			 * is NULL: play nothing.
+			 */
+			if (!haptics->effects_count)
+				goto error_exit;
+			/* pairs with smp_wmb() in drv2604_firmware_load() */
+			smp_rmb();
+
 			error =
 			    regmap_write(haptics->regmap, MODE_REG,
 					 MODE_INTERNAL_TRIGGER);
@@ -1015,17 +1033,28 @@ static void drv2604_firmware_load(const struct firmware *fw, void *context)
 	int size = 0, fwsize = 0, i = 0;
 	const unsigned char *pBuf = NULL;
 	unsigned char *pTmp = NULL;
+	u32 *durations;
+	int count;
 
 	if (fw != NULL) {
 		pBuf = fw->data;
 		size = fw->size;
+		if (size < (int)sizeof(struct drv2604_fw_header)) {
+			pr_err("%s, ERROR!! firmware too small: %d\n",
+			       __func__, size);
+			return;
+		}
 		memcpy(&(pDrv2604data->fw_header), pBuf,
 		       sizeof(struct drv2604_fw_header));
 
 		if ((pDrv2604data->fw_header.fw_magic != DRV2604_MAGIC)
 		    || (pDrv2604data->fw_header.fw_size != size)
 		    || (pDrv2604data->fw_header.fw_chksum != fw_chksum(fw))
-		    || (pDrv2604data->fw_header.fw_effCount < 1)) {
+		    || (pDrv2604data->fw_header.fw_effCount <
+			DRV2604_FW_MIN_EFFECTS)
+		    || (pDrv2604data->fw_header.fw_effCount >
+			(size - (int)sizeof(struct drv2604_fw_header)) /
+			(int)sizeof(u32))) {
 
 			printk
 			    ("%s, ERROR!! firmware not right:Magic=0x%x,Size=%d,chksum=0x%x, count=%d\n",
@@ -1037,22 +1066,26 @@ static void drv2604_firmware_load(const struct firmware *fw, void *context)
 			printk("%s, firmware good, count = %d\n", __FUNCTION__,
 			       pDrv2604data->fw_header.fw_effCount);
 
-			pDrv2604data->effects_count =
-			    pDrv2604data->fw_header.fw_effCount;
-			pDrv2604data->pEffDuration =
-			    kmalloc(pDrv2604data->effects_count * sizeof(u32),
-				    GFP_KERNEL);
+			count = pDrv2604data->fw_header.fw_effCount;
+			durations = kmalloc_array(count, sizeof(u32),
+						  GFP_KERNEL);
 
-			if (pDrv2604data->pEffDuration == NULL) {
+			if (durations == NULL) {
 				pr_err("%s: can not allocate memory\n",
 				       __func__);
-				//return -ENOMEM;
+				return;
 			}
 			pTmp =
 			    (unsigned char *)(pBuf) +
 			    sizeof(struct drv2604_fw_header);
-			memcpy(pDrv2604data->pEffDuration, pTmp,
-			       pDrv2604data->effects_count * sizeof(u32));
+			memcpy(durations, pTmp, count * sizeof(u32));
+			pDrv2604data->pEffDuration = durations;
+			/*
+			 * pairs with smp_rmb() in upload_effect() and
+			 * android_haptics_play()
+			 */
+			smp_wmb();
+			pDrv2604data->effects_count = count;
 
 			drv2604_change_mode(pDrv2604data, WORK_IDLE, DEV_READY);
 
@@ -1159,6 +1192,8 @@ static int drv260x_haptics_upload_effect(struct input_dev *dev,
 
 		if (pDrv2604data->effects_count == 0)
 			return -EINVAL;
+		/* pairs with smp_wmb() in drv2604_firmware_load() */
+		smp_rmb();
 
 		if (effect->u.periodic.waveform != FF_CUSTOM) {
 			printk("drv260x only accept custom waveforms\n");
@@ -1298,48 +1333,41 @@ drv260x_probe(struct i2c_client *client, const struct i2c_device_id *id)
 
 		error = drv260x_parse_dt(&client->dev, haptics);
 		if (error)
-			goto err_free_mem;
+			return error;
 	} else {
 		dev_err(&client->dev, "Platform data not set\n");
-		goto err_free_mem;
+		return -EINVAL;
 	}
 
 	if (haptics->mode < DRV260X_LRA_MODE
 	    || haptics->mode > DRV260X_ERM_MODE) {
 		dev_err(&client->dev, "Vibrator mode is invalid: %i\n",
 			haptics->mode);
-		goto err_free_mem;
+		return -EINVAL;
 	}
 
 	if (haptics->library < DRV260X_LIB_EMPTY ||
 	    haptics->library > DRV260X_ERM_LIB_F) {
 		dev_err(&client->dev,
 			"Library value is invalid: %i\n", haptics->library);
-		goto err_free_mem;
+		return -EINVAL;
 	}
 
 	if (haptics->mode == DRV260X_LRA_MODE &&
 	    haptics->library != DRV260X_LIB_EMPTY &&
 	    haptics->library != DRV260X_LIB_LRA) {
 		dev_err(&client->dev, "LRA Mode with ERM Library mismatch\n");
-		goto err_free_mem;
+		return -EINVAL;
 	}
 
 	if (haptics->mode == DRV260X_ERM_MODE &&
 	    (haptics->library == DRV260X_LIB_EMPTY ||
 	     haptics->library == DRV260X_LIB_LRA)) {
 		dev_err(&client->dev, "ERM Mode with LRA Library mismatch\n");
-		goto err_free_mem;
+		return -EINVAL;
 	}
 
 	pr_err("drv260x probe, i2c address= %x\n", client->addr);
-
-	error = request_firmware_nowait(THIS_MODULE,
-					FW_ACTION_HOTPLUG,
-					"drv2604.bin",
-					&(client->dev),
-					GFP_KERNEL, haptics,
-					HapticsFirmwareLoad);
 
 	if (gpio_is_valid(enable_pin)) {
 
@@ -1356,7 +1384,7 @@ drv260x_probe(struct i2c_client *client, const struct i2c_device_id *id)
 	haptics->input_dev = devm_input_allocate_device(&client->dev);
 	if (!haptics->input_dev) {
 		dev_err(&client->dev, "Failed to allocate input device\n");
-		goto err_free_mem;
+		return -ENOMEM;
 	}
 
 	haptics->input_dev->name = "drv260x:haptics";
@@ -1375,7 +1403,7 @@ drv260x_probe(struct i2c_client *client, const struct i2c_device_id *id)
 	if (rc < 0) {
 		dev_err(&client->dev, "create FF input device failed, rc=%d\n",
 			rc);
-		goto err_free_mem;
+		return rc;
 	}
 
 	ff = haptics->input_dev->ff;
@@ -1386,7 +1414,7 @@ drv260x_probe(struct i2c_client *client, const struct i2c_device_id *id)
 	rc = input_register_device(haptics->input_dev);
 	if (rc < 0) {
 		dev_err(&client->dev, "input_register_device: %d\n", rc);
-		goto err_free_mem;
+		return rc;
 	}
 
 	INIT_WORK(&haptics->work, drv260x_worker);
@@ -1400,26 +1428,37 @@ drv260x_probe(struct i2c_client *client, const struct i2c_device_id *id)
 		error = PTR_ERR(haptics->regmap);
 		dev_err(&client->dev, "Failed to allocate register map: %d\n",
 			error);
-		goto err_free_mem;
+		return error;
 	}
 
 	error = drv260x_init(haptics);
 	if (error) {
 		dev_err(&client->dev, "Device init failed: %d\n", error);
-		goto err_free_mem;
+		return error;
 	}
 
 	error = android_hal_stub_init(haptics);
 	if (error) {
 		pr_err("Failed to init android hal stub: %d\n", error);
-		goto err_free_mem;
+		return error;
 	}
 
-	return 0;
+	/*
+	 * [openui] Ask for the firmware only now: its callback writes
+	 * through the register map set up above, and must not run with
+	 * the memory of a probe that failed.
+	 */
+	error = request_firmware_nowait(THIS_MODULE,
+					FW_ACTION_HOTPLUG,
+					"drv2604.bin",
+					&(client->dev),
+					GFP_KERNEL, haptics,
+					HapticsFirmwareLoad);
+	if (error)
+		dev_err(&client->dev, "Failed to request drv2604.bin: %d\n",
+			error);
 
-      err_free_mem:
-	kfree(haptics);
-	return error;
+	return 0;
 }
 
 static int drv260x_remove(struct i2c_client *client)
