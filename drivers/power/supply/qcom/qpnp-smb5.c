@@ -255,16 +255,6 @@ module_param_named(
 	weak_chg_icl_ua, __weak_chg_icl_ua, int, 0600
 );
 
-static bool disable_thermal = false;
-module_param_named(
-	disable_thermal, disable_thermal, bool, 0600
-);
-
-static int __mtbf_icl = 0;
-module_param_named(
-	mtbf_icl, __mtbf_icl, int, 0600
-);
-
 enum {
 	BAT_THERM = 0,
 	MISC_THERM,
@@ -572,11 +562,6 @@ static int smb5_parse_dt(struct smb5 *chip)
 			"mi,fcc-batt-unverify-ua", &chip->dt.batt_unverify_fcc_ua);
 	if (rc < 0)
 		chip->dt.batt_unverify_fcc_ua = -EINVAL;
-
-	rc = of_property_read_u32(node, "mi,fcc-calibrate-ua", &chg->fcc_calibrate);
-	if (rc < 0)
-		chg->fcc_calibrate = 0;
-	pr_info("fcc_calibrate = %d\n", chg->fcc_calibrate);
 
 	rc = of_property_read_u32(node,
 				"qcom,fv-max-uv", &chip->dt.batt_profile_fv_uv);
@@ -1490,9 +1475,6 @@ static int smb5_usb_set_prop(struct power_supply *psy,
 		chg->connector_health = val->intval;
 		power_supply_changed(chg->usb_psy);
 		break;
-	case POWER_SUPPLY_PROP_CONNECTOR_TEMP:
-		chg->fake_conn_temp = val->intval;
-		break;
 	case POWER_SUPPLY_PROP_VBUS_DISABLE:
 		smblib_set_vbus_disable(chg, val->intval);
 		break;
@@ -1552,7 +1534,6 @@ static int smb5_usb_prop_is_writeable(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_PD_AUTHENTICATION:
 	case POWER_SUPPLY_PROP_FASTCHARGE_MODE:
 	case POWER_SUPPLY_PROP_PD_REMOVE_COMPENSATION:
-	case POWER_SUPPLY_PROP_CONNECTOR_TEMP:
 	case POWER_SUPPLY_PROP_VBUS_DISABLE:
 	case POWER_SUPPLY_PROP_APSD_RERUN:
 	case POWER_SUPPLY_PROP_APDO_MAX:
@@ -2333,8 +2314,6 @@ static int smb5_batt_set_prop(struct power_supply *psy,
 		rc = smblib_set_prop_input_suspend(chg, val);
 		break;
 	case POWER_SUPPLY_PROP_CHARGE_CONTROL_LIMIT:
-		if (disable_thermal)
-			break;
 		rc = smblib_set_prop_system_temp_level(chg, val);
 		break;
 	case POWER_SUPPLY_PROP_CAPACITY:
@@ -4203,7 +4182,6 @@ static int smb5_probe(struct platform_device *pdev)
 	chg->dev = &pdev->dev;
 	chg->debug_mask = &__debug_mask;
 	chg->pd_disabled = &__pd_disabled;
-	chg->mtbf_icl = &__mtbf_icl;
 	chg->weak_chg_icl_ua = &__weak_chg_icl_ua;
 	chg->mode = PARALLEL_MASTER;
 	chg->apdo_max = 0;

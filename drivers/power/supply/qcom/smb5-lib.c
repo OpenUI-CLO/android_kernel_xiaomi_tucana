@@ -728,7 +728,6 @@ int smblib_set_charge_param(struct smb_charger *chg,
 {
 	int rc = 0;
 	u8 val_raw;
-	union power_supply_propval val = {0,};
 	static bool recovery_flag = false;
 
 	if (param->reg == CHGR_FAST_CHARGE_CURRENT_CFG_REG) {
@@ -744,22 +743,6 @@ int smblib_set_charge_param(struct smb_charger *chg,
 	if (!chg->cp_psy)
 		chg->cp_psy = power_supply_get_by_name("bq2597x-standalone");
 
-	if (chg->cp_psy && param->reg == CHGR_FLOAT_VOLTAGE_CFG_REG) {
-		power_supply_get_property(chg->cp_psy, POWER_SUPPLY_PROP_CP_VBAT_CALIBRATE, &val);
-		if (val.intval >= -20000 && val.intval <= 20000) {
-			val_u += val.intval;
-			pr_info("fv calibrate = %d, fv = %d\n", val.intval, val_u);
-		}
-	}
-
-	if (param->reg == CHGR_FAST_CHARGE_CURRENT_CFG_REG && chg->fcc_calibrate && val_u >= FCC_CALIBRATE_THRESHOLD)
-		val_u += chg->fcc_calibrate;
-
-	if (*chg->mtbf_icl && param->reg == USBIN_CURRENT_LIMIT_CFG_REG && chg->real_charger_type != POWER_SUPPLY_TYPE_USB) {
-		pr_info("disable charge safety timeout and rise icl to %duA\n", *chg->mtbf_icl);
-		smblib_write(chg, 0x10A0, 0); /* disable charge safety timeout */
-		val_u = *chg->mtbf_icl; /* rise icl, because MTBF test consume high power */
-	}
 
 	if (param->set_proc) {
 		rc = param->set_proc(param, val_u, &val_raw);

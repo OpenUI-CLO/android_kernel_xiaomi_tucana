@@ -526,7 +526,6 @@ struct smb_charger {
 	struct smb_iio		iio;
 	int			*debug_mask;
 	int			*pd_disabled;
-	int			*mtbf_icl;
 	enum smb_mode		mode;
 	struct smb_chg_freq	chg_freq;
 	int			otg_delay_ms;
@@ -852,7 +851,6 @@ struct smb_charger {
 	bool			slowly_charging;
 	bool			already_start_step_charge_work;
 	bool			bq_input_suspend;
-	int			fcc_calibrate;
 
 	/* support status support when driver probe*/
 	bool			early_status_report;
