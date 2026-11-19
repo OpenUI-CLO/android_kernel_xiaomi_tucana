@@ -1921,23 +1921,8 @@ static ssize_t bq2597x_show_registers(struct device *dev,
 	return idx;
 }
 
-static ssize_t bq2597x_store_register(struct device *dev,
-		struct device_attribute *attr, const char *buf, size_t count)
-{
-	struct bq2597x *bq = dev_get_drvdata(dev);
-	int ret;
-	unsigned int reg;
-	unsigned int val;
-
-	ret = sscanf(buf, "%x %x", &reg, &val);
-	if (ret == 2 && reg <= 0x2A)
-		bq2597x_write_byte(bq, (unsigned char)reg, (unsigned char)val);
-
-	return count;
-}
-
-
-static DEVICE_ATTR(registers, 0660, bq2597x_show_registers, bq2597x_store_register);
+/* [openui] read only: its store wrote any register up to 0x2A */
+static DEVICE_ATTR(registers, 0440, bq2597x_show_registers, NULL);
 
 static struct attribute *bq2597x_attributes[] = {
 	&dev_attr_registers.attr,
@@ -2159,20 +2144,11 @@ static int bq2597x_charger_set_property(struct power_supply *psy,
 static int bq2597x_charger_is_writeable(struct power_supply *psy,
 				       enum power_supply_property prop)
 {
-	int ret;
-
-	switch (prop) {
-	case POWER_SUPPLY_PROP_CHARGING_ENABLED:
-	case POWER_SUPPLY_PROP_TI_SET_BUS_PROTECTION_FOR_QC3:
-	case POWER_SUPPLY_PROP_TI_CHARGE_MODE:
-	case POWER_SUPPLY_PROP_TI_BYPASS_MODE_ENABLED:
-		ret = 1;
-		break;
-	default:
-		ret = 0;
-		break;
-	}
-	return ret;
+	/*
+	 * [openui] Only the PD and QC3 managers drive the pump, through
+	 * power_supply_set_property(): nothing is writable from sysfs.
+	 */
+	return 0;
 }
 
 
@@ -2419,20 +2395,15 @@ static void create_debugfs_entry(struct bq2597x *bq)
 	if (!bq->debug_root)
 		bq_err("Failed to create debug dir\n");
 
-	if (bq->debug_root) {
+	/*
+	 * [openui] no skip_reads or skip_writes: with them root could
+	 * make every read return 0 with no error, or drop the writes
+	 * that turn the pump off. The two fields stay at 0.
+	 */
+	if (bq->debug_root)
 		debugfs_create_file("registers",
 					S_IFREG | S_IRUGO,
 					bq->debug_root, bq, &reg_debugfs_ops);
-
-		debugfs_create_x32("skip_reads",
-					S_IFREG | S_IWUSR | S_IRUGO,
-					bq->debug_root,
-					&(bq->skip_reads));
-		debugfs_create_x32("skip_writes",
-					S_IFREG | S_IWUSR | S_IRUGO,
-					bq->debug_root,
-					&(bq->skip_writes));
-	}
 }
 
 static struct of_device_id bq2597x_charger_match_table[] = {
