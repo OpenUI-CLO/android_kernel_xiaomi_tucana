@@ -2288,9 +2288,6 @@ static int qg_psy_set_property(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_SHUTDOWN_DELAY_ENABLE:
 		chip->dt.shutdown_delay_enable = pval->intval;
 		break;
-	case POWER_SUPPLY_PROP_TEMP:
-		chip->batt_fake_temp = pval->intval;
-		break;
 	default:
 		break;
 	}
@@ -2557,7 +2554,6 @@ static int qg_property_is_writeable(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_FG_RESET:
 	case POWER_SUPPLY_PROP_VOLTAGE_MAX:
 	case POWER_SUPPLY_PROP_BATT_AGE_LEVEL:
-	case POWER_SUPPLY_PROP_TEMP:
 		return 1;
 	default:
 		break;
