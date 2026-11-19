@@ -44,8 +44,15 @@
 #define IR_SPI_DEFAULT_FREQUENCY	1920000
 #define IR_SPI_BIT_PER_WORD		    32
 #define IR_SPI_DATA_BUFFER		    150000
+/*
+ * [openui] Longest transfer taken. MIUI R's HAL writes at most 263 KiB
+ * (it refuses patterns of about 1.12 s or more); 480 KiB covers 2 s,
+ * Android's limit for an IR pattern, at 1.92 MHz (480000 bytes, or
+ * 469 KiB in the 1 KiB blocks of MIUI's HAL), for other HALs.
+ */
+#define IR_SPI_MAX_LENGTH		    (480 * 1024)
 
-struct ir_spi_data *ir_spi_data_g;
+static struct ir_spi_data *ir_spi_data_g;
 
 struct ir_spi_data {
 	u16 nusers;
@@ -61,46 +68,70 @@ struct ir_spi_data {
 	struct regulator *regulator;
 };
 
+/*
+ * [openui] Make the transfer buffer hold at least @len bytes. It is kept
+ * between transfers and only grows. Called with idata->mutex held.
+ */
+static int ir_spi_reserve(struct ir_spi_data *idata, size_t len)
+{
+	u8 *buffer;
+
+	if (idata->buffer && len <= idata->buffer_size)
+		return 0;
+
+	buffer = kmalloc(len, GFP_KERNEL | GFP_DMA | __GFP_NOWARN);
+	if (!buffer)
+		return -ENOMEM;
+
+	dev_info(&idata->spi->dev, "IR new malloc %d\n", (int)len);
+	kfree(idata->buffer);
+	idata->buffer = buffer;
+	idata->buffer_size = len;
+
+	return 0;
+}
+
 static ssize_t ir_spi_chardev_write(struct file *file,
 					const char __user *buffer,
 					size_t length, loff_t *offset)
 {
 	struct ir_spi_data *idata = file->private_data;
-	bool please_free = false;
+	struct spi_transfer xfer;
 	int ret = 0;
 
-	if (idata->xfer.len && (idata->xfer.len != length))
+	/*
+	 * [openui] Bound the length, and use the buffer, which the ioctl
+	 * can resize, only with the mutex held. The buffer is no longer
+	 * replaced (and the one from probe leaked) when no length was set.
+	 */
+	if (!length)
+		return 0;
+	if (length > IR_SPI_MAX_LENGTH)
 		return -EINVAL;
 
 	mutex_lock(&idata->mutex);
 
-	if (!idata->xfer.len) {
-		idata->buffer = kmalloc(length, GFP_DMA);
-
-		if (!idata->buffer) {
-			ret = -ENOMEM;
-			goto out_unlock;
-		}
-
-		idata->xfer.len = length;
-		please_free = true;
+	if (idata->xfer.len && (idata->xfer.len != length)) {
+		ret = -EINVAL;
+		goto out_unlock;
 	}
+
+	ret = ir_spi_reserve(idata, length);
+	if (ret)
+		goto out_unlock;
 
 	if (copy_from_user(idata->buffer, buffer, length)) {
 		ret = -EFAULT;
-		goto out_free;
+		goto out_unlock;
 	}
-	idata->xfer.tx_buf = idata->buffer;
-	dev_warn(&idata->spi->dev, "xfer.len%d buffer_size %d\n",(int)idata->xfer.len,idata->buffer_size);
-	ret = spi_sync_transfer(idata->spi, &idata->xfer, 1);
+	xfer = idata->xfer;
+	xfer.tx_buf = idata->buffer;
+	xfer.len = length;
+	dev_warn(&idata->spi->dev, "xfer.len%d buffer_size %d\n",
+		 (int)xfer.len, idata->buffer_size);
+	ret = spi_sync_transfer(idata->spi, &xfer, 1);
 	if (ret)
 		dev_err(&idata->spi->dev, "unable to deliver the signal\n");
-out_free:
-	if (please_free) {
-		kfree(idata->buffer);
-		idata->xfer.len = 0;
-		idata->buffer = NULL;
-	}
 
 out_unlock:
 	mutex_unlock(&idata->mutex);
@@ -162,55 +193,47 @@ static long ir_spi_chardev_ioctl(struct file *file, unsigned int cmd,
 
 	switch (cmd) {
 		case LIRC_SET_SEND_MODE: {
-			void *new;
-
 			ret = get_user(p, (__u32 __user *) arg);
 			if (ret)
 				return ret;
 
 			/*
+			 * [openui] Xiaomi's interface takes here the
+			 * length of the next write. Bound it, and resize
+			 * the buffer with the mutex held: the krealloc()
+			 * that was here dropped its result, so after a
+			 * move the next write used freed memory, and it
+			 * ran while a write could be sending the buffer.
+			 */
+			if (p > IR_SPI_MAX_LENGTH)
+				return -EINVAL;
+
+			mutex_lock(&idata->mutex);
+
+			/*
 			 * the user is trying to set the same
 			 * length of the current value
 			 */
-			if (idata->xfer.len == p)
+			if (idata->xfer.len == p) {
+				mutex_unlock(&idata->mutex);
 				return 0;
+			}
 
 			/*
 			 * multiple users should use the driver with the
 			 * length, otherwise return EPERM same data
 			 */
-			if (idata->nusers > 1)
+			if (idata->nusers > 1) {
+				mutex_unlock(&idata->mutex);
 				return -EPERM;
-
-			/*
-			 * if the buffer is already allocated, reallocate it with the
-			 * desired value. If the desired value is 0, then the buffer is
-			 * freed from krealloc()
-			 */
-			if (idata->xfer.len){
-				new = krealloc(idata->buffer, p, GFP_DMA);
-				}
-			else{
-				if ((p>idata->buffer_size) || (idata->buffer == NULL)){
-					printk ("IR new malloc %d",(int)idata->xfer.len);
-					if (idata->buffer != NULL)
-					{
-						kfree (idata->buffer);
-						idata->buffer = NULL;
-					}
-					new = kmalloc(p, GFP_DMA);
-					if (!new)
-						return -ENOMEM;
-					idata->buffer = new;
-					idata->buffer_size = p;
-				}
 			}
 
-			mutex_lock(&idata->mutex);
-			idata->xfer.len = p;
+			ret = p ? ir_spi_reserve(idata, p) : 0;
+			if (!ret)
+				idata->xfer.len = p;
 			mutex_unlock(&idata->mutex);
 
-			return 0;
+			return ret;
 		}
 	}
 
@@ -232,13 +255,15 @@ static struct miscdevice ir_spi_dev_drv = {
 	.name = "ir_spi",
 	.fops = &ir_spi_fops,
 	.nodename = "ir_spi",
-	.mode = 0666,
+	.mode = 0660,
 };
 
 static int ir_spi_probe(struct spi_device *spi)
 {
 	struct ir_spi_data *idata;
 	u8 *buffer = NULL;
+	int ret;
+
 	idata = devm_kzalloc(&spi->dev, sizeof(*idata), GFP_KERNEL);
 	if (!idata)
 		return -ENOMEM;
@@ -251,25 +276,33 @@ static int ir_spi_probe(struct spi_device *spi)
 
 	idata->xfer.bits_per_word = IR_SPI_BIT_PER_WORD;
 	idata->xfer.speed_hz = IR_SPI_DEFAULT_FREQUENCY;
-	buffer = kmalloc(IR_SPI_DATA_BUFFER, GFP_DMA);
+	buffer = kmalloc(IR_SPI_DATA_BUFFER, GFP_KERNEL | GFP_DMA);
 	if (!buffer)
 	{
 		return -ENOMEM;
 	}
 	idata->buffer = buffer;
 	idata->buffer_size = IR_SPI_DATA_BUFFER;
-	misc_register(&ir_spi_dev_drv);
+	ret = misc_register(&ir_spi_dev_drv);
+	if (ret) {
+		dev_err(&spi->dev, "unable to register /dev/ir_spi: %d\n", ret);
+		ir_spi_data_g = NULL;
+		kfree(buffer);
+		return ret;
+	}
 	return 0;
 }
 
 static int ir_spi_remove(struct spi_device *spi)
 {
 	struct ir_spi_data *idata = spi_get_drvdata(spi);
-	if (idata->buffer != NULL){
-		kfree(idata->buffer);
-		idata->buffer = NULL;
-	}
+
 	misc_deregister(&ir_spi_dev_drv);
+	mutex_lock(&idata->mutex);
+	kfree(idata->buffer);
+	idata->buffer = NULL;
+	mutex_unlock(&idata->mutex);
+	ir_spi_data_g = NULL;
 
 	return 0;
 }
