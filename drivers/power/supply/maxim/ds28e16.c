@@ -1164,6 +1164,8 @@ static void authentic_work(struct work_struct *work)
 	romid_ok = ds28el16_Read_RomID_retry(romid) == DS_TRUE;
 	status_ok = ds28el16_get_page_status_retry(status) == DS_TRUE;
 	page0_ok = ds28el16_get_page_data_retry(0, page0) == DS_TRUE;
+	/* [openui] a new random challenge for each try; stock always sends zeros */
+	get_random_bytes(challenge, sizeof(challenge));
 	result = AuthenticateDS28E16(auth_ANON, auth_BDCONST, 0,
 			pagenumber, challenge, session_seed, S_secret);
 	ds28e16_publish(ds28e16_data, result, romid, romid_ok,
