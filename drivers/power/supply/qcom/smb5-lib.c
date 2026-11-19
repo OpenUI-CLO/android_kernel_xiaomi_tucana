@@ -3217,7 +3217,12 @@ int smblib_set_prop_system_temp_level(struct smb_charger *chg,
 				POWER_SUPPLY_PROP_TEMP, &batt_temp);
 	if (rc < 0) {
 		pr_err("Couldn't get batt temp rc=%d\n", rc);
-		return -EINVAL;
+		/*
+		 * [openui] take the top level all the same: it stops
+		 * charging below and does not need the battery temperature
+		 */
+		if (val->intval != chg->thermal_levels)
+			return -EINVAL;
 	}
 	smblib_dbg(chg, PR_OEM, "thermal level:%d, batt temp:%d, thermal_levels:%d"
 			"chg->system_temp_level:%d, charger_type:%d\n",
