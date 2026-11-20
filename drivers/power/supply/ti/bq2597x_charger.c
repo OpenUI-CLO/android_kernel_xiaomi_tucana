@@ -2351,7 +2351,11 @@ static int bq2597x_check_vbus_error_status(struct bq2597x *bq)
 
 static void bq2597x_charger_info(struct bq2597x *bq)
 {
-	int vbat, vbus, ibus;
+	/*
+	 * [openui] A reading that fails (I2C, or the ADC switched on again
+	 * after a resume) leaves its value unset: log 0, not stack data.
+	 */
+	int vbat = 0, vbus = 0, ibus = 0;
 
 	bq2597x_get_adc_data(bq, ADC_VBAT, &vbat);
 	bq2597x_get_adc_data(bq, ADC_VBUS, &vbus);
