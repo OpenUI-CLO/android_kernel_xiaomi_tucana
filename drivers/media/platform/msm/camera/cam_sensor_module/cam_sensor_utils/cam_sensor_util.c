@@ -892,7 +892,6 @@ int32_t cam_sensor_update_power_settings(void *cmd_buf,
 		kzalloc(sizeof(struct cam_cmd_power), GFP_KERNEL);
 	if (!pwr_cmd)
 		return -ENOMEM;
-	memcpy(pwr_cmd, cmd_buf, sizeof(struct cam_cmd_power));
 
 	if (!pwr_cmd || !cmd_length || cmd_buf_len < (size_t)cmd_length ||
 		cam_sensor_validate(cmd_buf, cmd_buf_len)) {
@@ -901,6 +900,13 @@ int32_t cam_sensor_update_power_settings(void *cmd_buf,
 		rc = -EINVAL;
 		goto free_power_command;
 	}
+	/*
+	 * Only now is cmd_buf known to hold a header, and a whole power
+	 * command if that is the type of the first command: copy no more
+	 * than the buffer holds.
+	 */
+	memcpy(pwr_cmd, cmd_buf, min_t(size_t, cmd_buf_len,
+		sizeof(struct cam_cmd_power)));
 
 	power_info->power_setting_size = 0;
 	power_info->power_setting =
