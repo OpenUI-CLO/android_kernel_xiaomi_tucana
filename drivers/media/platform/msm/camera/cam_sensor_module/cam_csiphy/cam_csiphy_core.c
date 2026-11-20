@@ -336,6 +336,8 @@ void cam_csiphy_config_cdr(struct csiphy_device *csiphy_dev)
 
 	data0 = cam_io_r_mb(mem_base0);
 	data1 = cam_io_r_mb(mem_base1);
+	iounmap(mem_base0);
+	iounmap(mem_base1);
 
 	if (data0 == 0x12468410 && data1 == 0x08502007)
 		cdr_config = 0x2;
