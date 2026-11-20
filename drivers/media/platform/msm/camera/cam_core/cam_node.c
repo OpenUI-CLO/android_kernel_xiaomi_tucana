@@ -130,6 +130,22 @@ err:
 	return rc;
 }
 
+/*
+ * cam_get_device_priv() gives the private data of any device handle: a
+ * context of this node or of another one, or the control structure of a
+ * sensor, actuator, flash, EEPROM, OIS or CSIPHY device. Only this node's
+ * own contexts may be used as one.
+ */
+static bool __cam_node_is_own_ctx(struct cam_node *node,
+	struct cam_context *ctx)
+{
+	uintptr_t offset = (uintptr_t)ctx - (uintptr_t)node->ctx_list;
+
+	return (uintptr_t)ctx >= (uintptr_t)node->ctx_list &&
+		offset % sizeof(*ctx) == 0 &&
+		offset / sizeof(*ctx) < node->ctx_size;
+}
+
 static int __cam_node_handle_acquire_hw_v1(struct cam_node *node,
 	struct cam_acquire_hw_cmd_v1 *acquire)
 {
@@ -153,6 +169,18 @@ static int __cam_node_handle_acquire_hw_v1(struct cam_node *node,
 	if (!ctx) {
 		CAM_ERR(CAM_CORE, "Can not get context for handle %d",
 			acquire->dev_handle);
+		return -EINVAL;
+	}
+
+	if (!__cam_node_is_own_ctx(node, ctx)) {
+		CAM_ERR(CAM_CORE, "handle %d is not a context of node %s",
+			acquire->dev_handle, node->name);
+		return -EINVAL;
+	}
+
+	if (strcmp(node->name, ctx->dev_name)) {
+		CAM_ERR(CAM_CORE, "node name %s dev name:%s not matching",
+			node->name, ctx->dev_name);
 		return -EINVAL;
 	}
 
@@ -195,6 +223,18 @@ static int __cam_node_handle_start_dev(struct cam_node *node,
 		return -EINVAL;
 	}
 
+	if (!__cam_node_is_own_ctx(node, ctx)) {
+		CAM_ERR(CAM_CORE, "handle %d is not a context of node %s",
+			start->dev_handle, node->name);
+		return -EINVAL;
+	}
+
+	if (strcmp(node->name, ctx->dev_name)) {
+		CAM_ERR(CAM_CORE, "node name %s dev name:%s not matching",
+			node->name, ctx->dev_name);
+		return -EINVAL;
+	}
+
 	rc = cam_context_handle_start_dev(ctx, start);
 	if (rc)
 		CAM_ERR(CAM_CORE, "Start failure for node %s", node->name);
@@ -225,6 +265,18 @@ static int __cam_node_handle_stop_dev(struct cam_node *node,
 	if (!ctx) {
 		CAM_ERR(CAM_CORE, "Can not get context for handle %d",
 			stop->dev_handle);
+		return -EINVAL;
+	}
+
+	if (!__cam_node_is_own_ctx(node, ctx)) {
+		CAM_ERR(CAM_CORE, "handle %d is not a context of node %s",
+			stop->dev_handle, node->name);
+		return -EINVAL;
+	}
+
+	if (strcmp(node->name, ctx->dev_name)) {
+		CAM_ERR(CAM_CORE, "node name %s dev name:%s not matching",
+			node->name, ctx->dev_name);
 		return -EINVAL;
 	}
 
@@ -261,6 +313,18 @@ static int __cam_node_handle_config_dev(struct cam_node *node,
 		return -EINVAL;
 	}
 
+	if (!__cam_node_is_own_ctx(node, ctx)) {
+		CAM_ERR(CAM_CORE, "handle %d is not a context of node %s",
+			config->dev_handle, node->name);
+		return -EINVAL;
+	}
+
+	if (strcmp(node->name, ctx->dev_name)) {
+		CAM_ERR(CAM_CORE, "node name %s dev name:%s not matching",
+			node->name, ctx->dev_name);
+		return -EINVAL;
+	}
+
 	rc = cam_context_handle_config_dev(ctx, config);
 	if (rc)
 		CAM_ERR(CAM_CORE, "Config failure for node %s", node->name);
@@ -294,6 +358,18 @@ static int __cam_node_handle_flush_dev(struct cam_node *node,
 		return -EINVAL;
 	}
 
+	if (!__cam_node_is_own_ctx(node, ctx)) {
+		CAM_ERR(CAM_CORE, "handle %d is not a context of node %s",
+			flush->dev_handle, node->name);
+		return -EINVAL;
+	}
+
+	if (strcmp(node->name, ctx->dev_name)) {
+		CAM_ERR(CAM_CORE, "node name %s dev name:%s not matching",
+			node->name, ctx->dev_name);
+		return -EINVAL;
+	}
+
 	rc = cam_context_handle_flush_dev(ctx, flush);
 	if (rc)
 		CAM_ERR(CAM_CORE, "Flush failure for node %s", node->name);
@@ -324,6 +400,18 @@ static int __cam_node_handle_release_dev(struct cam_node *node,
 	if (!ctx) {
 		CAM_ERR(CAM_CORE, "Can not get context for handle %d node %s",
 			release->dev_handle, node->name);
+		return -EINVAL;
+	}
+
+	if (!__cam_node_is_own_ctx(node, ctx)) {
+		CAM_ERR(CAM_CORE, "handle %d is not a context of node %s",
+			release->dev_handle, node->name);
+		return -EINVAL;
+	}
+
+	if (strcmp(node->name, ctx->dev_name)) {
+		CAM_ERR(CAM_CORE, "node name %s dev name:%s not matching",
+			node->name, ctx->dev_name);
 		return -EINVAL;
 	}
 
@@ -379,6 +467,18 @@ static int __cam_node_handle_release_hw_v1(struct cam_node *node,
 	if (!ctx) {
 		CAM_ERR(CAM_CORE, "Can not get context for handle %d node %s",
 			release->dev_handle, node->name);
+		return -EINVAL;
+	}
+
+	if (!__cam_node_is_own_ctx(node, ctx)) {
+		CAM_ERR(CAM_CORE, "handle %d is not a context of node %s",
+			release->dev_handle, node->name);
+		return -EINVAL;
+	}
+
+	if (strcmp(node->name, ctx->dev_name)) {
+		CAM_ERR(CAM_CORE, "node name %s dev name:%s not matching",
+			node->name, ctx->dev_name);
 		return -EINVAL;
 	}
 
