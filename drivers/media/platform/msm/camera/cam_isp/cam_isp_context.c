@@ -646,6 +646,7 @@ static int __cam_isp_ctx_handle_buf_done_in_activated_state(
 {
 	int rc = 0;
 	struct cam_ctx_request  *req;
+	struct cam_ctx_request  *next_req = NULL;
 	struct cam_context *ctx = ctx_isp->base;
 	struct cam_isp_hw_done_event_data done_next_req;
 
@@ -656,13 +657,20 @@ static int __cam_isp_ctx_handle_buf_done_in_activated_state(
 
 	req = list_first_entry(&ctx->active_req_list,
 			struct cam_ctx_request, list);
+	/*
+	 * Take the next active request now: when all its buffers are done,
+	 * the handler moves req to the free or the pending list, and what
+	 * follows req is then no active request; nor is the list head when
+	 * req is the last one.
+	 */
+	if (!list_is_last(&req->list, &ctx->active_req_list))
+		next_req = list_next_entry(req, list);
 
 	rc = __cam_isp_ctx_handle_buf_done_for_request(ctx_isp, req, done,
 		bubble_state, &done_next_req);
 
 	if (done_next_req.num_handles) {
 		struct cam_isp_hw_done_event_data unhandled_res;
-		struct cam_ctx_request  *next_req = list_next_entry(req, list);
 
 		if (next_req) {
 			/*
