@@ -2336,7 +2336,12 @@ static int smb5_batt_set_prop(struct power_supply *psy,
 			val->intval);
 		break;
 	case POWER_SUPPLY_PROP_STEP_CHARGING_ENABLED:
-		chg->step_chg_enabled = !!val->intval;
+		/*
+		 * [openui] D61: read only. Writing 0 dropped step charging:
+		 * with the pump and an authenticated pack, up to 5.9 A above
+		 * 4.19 V. The device tree sets it.
+		 */
+		rc = -EPERM;
 		break;
 	case POWER_SUPPLY_PROP_DYNAMIC_FV_ENABLED:
 		chg->dynamic_fv_enabled = !!val->intval;
@@ -2458,7 +2463,6 @@ static int smb5_batt_prop_is_writeable(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_DP_DM_BQ:
 	case POWER_SUPPLY_PROP_RERUN_AICL:
 	case POWER_SUPPLY_PROP_INPUT_CURRENT_LIMITED:
-	case POWER_SUPPLY_PROP_STEP_CHARGING_ENABLED:
 	case POWER_SUPPLY_PROP_DIE_HEALTH:
 	case POWER_SUPPLY_PROP_VOLTAGE_MAX:
 	case POWER_SUPPLY_PROP_BATTERY_CHARGING_ENABLED:
