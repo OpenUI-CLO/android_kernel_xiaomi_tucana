@@ -3955,7 +3955,13 @@ static void smblib_conn_therm_work(struct work_struct *work)
 				DIV_FACTOR_DECIDEGC, &chg->connector_temp);
 	if (rc < 0) {
 		smblib_err(chg, "Couldn't read CONN TEMP channel, rc=%d\n", rc);
-		return;
+		/*
+		 * [openui] Keep watching: try again in 1 s with the state as
+		 * it is (VBUS stays cut if it was), instead of stopping until
+		 * the next plug-in, or for good with VBUS cut.
+		 */
+		wdog_timeout = THERM_REG_RECHECK_DELAY_1S;
+		goto reschedule;
 	}
 
 	if (chg->fake_conn_temp != 0)
@@ -4006,6 +4012,7 @@ static void smblib_conn_therm_work(struct work_struct *work)
 	if (elapsed_us < CHG_DETECT_CONN_THERM_US)
 		wdog_timeout = THERM_REG_RECHECK_DELAY_200MS;
 
+reschedule:
 	smblib_get_prop_usb_present(chg, &val);
 	usb_present = val.intval;
 	smblib_read(chg, DCDC_CMD_OTG_REG, &otg_stat);
