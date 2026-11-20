@@ -418,14 +418,22 @@ static void usbpd_pm_update_cp_status(struct usbpd_pm *pdpm)
 	if (!ret)
 		pdpm->cp.bus_error_status = val.intval;
 
+	/*
+	 * [openui] The IBAT loop follows the battery current of the gauge:
+	 * one that cannot be read counts as a pump that does not answer,
+	 * instead of leaving the last value in place.
+	 */
 	usbpd_check_bms_psy(pdpm);
-	if (pdpm->bms_psy) {
+	ret = -ENODEV;
+	if (pdpm->bms_psy)
 		ret = power_supply_get_property(pdpm->bms_psy,
 				POWER_SUPPLY_PROP_CURRENT_NOW, &val);
-		if (!ret) {
-			if (pdpm->cp.vbus_pres)
-				pdpm->cp.ibat_curr = -(val.intval / 1000);
-		}
+	if (ret) {
+		pr_err_ratelimited("couldn't read the battery current: %d\n",
+					ret);
+		pdpm->cp.comm_fault = true;
+	} else if (pdpm->cp.vbus_pres) {
+		pdpm->cp.ibat_curr = -(val.intval / 1000);
 	}
 
 	usbpd_config_max_vbat(pdpm);

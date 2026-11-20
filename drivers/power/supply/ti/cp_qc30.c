@@ -184,7 +184,7 @@ static struct power_supply *cp_get_fc_psy(void)
 	return pm_state.fc_psy;
 }
 
-static void cp_update_bms_ibat(void)
+static int cp_update_bms_ibat(void)
 {
 	int ret;
 	struct power_supply *psy;
@@ -192,13 +192,14 @@ static void cp_update_bms_ibat(void)
 
 	psy = cp_get_bms_psy();
 	if (!psy)
-		return;
+		return -ENODEV;
 
 	ret = power_supply_get_property(psy,
 			POWER_SUPPLY_PROP_CURRENT_NOW, &val);
 	if (!ret)
 		pm_state.ibat_now = -(val.intval / 1000);
 
+	return ret;
 }
 
 static int qc3_get_bms_fastcharge_mode(void)
@@ -425,7 +426,17 @@ static void cp_update_fc_status(void)
 		pm_state.bq2597x.sc8551_charge_mode = val.intval;
 
 	if (pm_state.bq2597x.vbus_pres == 1) {
-		cp_update_bms_ibat();
+		/*
+		 * [openui] The IBAT loop follows the battery current of the
+		 * gauge: one that cannot be read counts as a pump that does
+		 * not answer, instead of leaving the last value in place.
+		 */
+		ret = cp_update_bms_ibat();
+		if (ret) {
+			pr_err_ratelimited("couldn't read the battery current: %d\n",
+						ret);
+			pm_state.bq2597x.comm_fault = true;
+		}
 		pm_state.bq2597x.ibat_curr = pm_state.ibat_now;
 	}
 
