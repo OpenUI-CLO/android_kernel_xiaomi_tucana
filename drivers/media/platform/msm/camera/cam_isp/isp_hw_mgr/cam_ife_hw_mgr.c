@@ -2161,6 +2161,10 @@ static int cam_ife_mgr_acquire_dev(void *hw_mgr_priv, void *acquire_hw_args)
 	uint32_t                           total_rdi_port = 0;
 	uint32_t                           in_port_length = 0;
 
+	/* Layout that MIUI R's camera HAL (CamX) was built with */
+	(void)BUILD_BUG_ON_ZERO(offsetof(struct cam_isp_in_port_info, data) != 104);
+	(void)BUILD_BUG_ON_ZERO(sizeof(struct cam_isp_out_port_info) != 32);
+
 	CAM_DBG(CAM_ISP, "Enter...");
 
 	if (!acquire_args || acquire_args->num_acq <= 0) {

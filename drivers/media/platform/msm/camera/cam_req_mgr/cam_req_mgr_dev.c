@@ -271,6 +271,9 @@ static long cam_private_ioctl(struct file *file, void *fh,
 	case CAM_REQ_MGR_LINK: {
 		struct cam_req_mgr_link_info link_info;
 
+		/* MIUI R's camera HAL (CamX) passes 182 device handles */
+		(void)BUILD_BUG_ON_ZERO(sizeof(link_info) != 740);
+
 		if (k_ioctl->size != sizeof(link_info))
 			return -EINVAL;
 

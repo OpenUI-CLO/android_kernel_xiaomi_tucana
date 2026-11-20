@@ -544,6 +544,17 @@ rel_pkt_buf:
 void cam_sensor_query_cap(struct cam_sensor_ctrl_t *s_ctrl,
 	struct  cam_sensor_query_cap *query_cap)
 {
+	/*
+	 * Layouts that MIUI R's camera HAL (CamX) was built with.
+	 * BUILD_BUG_ON_ZERO() stops the build of this file on a
+	 * mismatch; with clang, BUILD_BUG_ON() would only fail when
+	 * vmlinux is linked.
+	 */
+	(void)BUILD_BUG_ON_ZERO(sizeof(struct cam_sensor_query_cap) != 44);
+	(void)BUILD_BUG_ON_ZERO(offsetof(struct cam_sensor_query_cap,
+		soft_flash_slot_id) != 40);
+	(void)BUILD_BUG_ON_ZERO(sizeof(struct cam_sensor_acquire_dev) != 28);
+
 	query_cap->pos_roll = s_ctrl->sensordata->pos_roll;
 	query_cap->pos_pitch = s_ctrl->sensordata->pos_pitch;
 	query_cap->pos_yaw = s_ctrl->sensordata->pos_yaw;
@@ -563,6 +574,8 @@ void cam_sensor_query_cap(struct cam_sensor_ctrl_t *s_ctrl,
 #ifdef CONFIG_SOFTLED_CAMERA
 	query_cap->soft_flash_slot_id =
 		s_ctrl->sensordata->subdev_id[SUB_MODULE_LED_SOFT];
+#else
+	query_cap->soft_flash_slot_id = -1;
 #endif
 }
 

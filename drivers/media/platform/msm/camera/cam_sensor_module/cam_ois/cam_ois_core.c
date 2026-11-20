@@ -264,6 +264,11 @@ static int cam_ois_slaveInfo_pkt_parser(struct cam_ois_ctrl_t *o_ctrl,
 	int32_t rc = 0;
 	struct cam_cmd_ois_info *ois_info;
 
+	/* Layout that MIUI R's camera HAL (CamX) was built with */
+	(void)BUILD_BUG_ON_ZERO(sizeof(struct cam_cmd_ois_info) != 57);
+	(void)BUILD_BUG_ON_ZERO(offsetof(struct cam_cmd_ois_info, ois_name) != 7);
+	(void)BUILD_BUG_ON_ZERO(offsetof(struct cam_cmd_ois_info, opcode) != 39);
+
 	if (!o_ctrl || !cmd_buf || len < sizeof(struct cam_cmd_ois_info)) {
 		CAM_ERR(CAM_OIS, "Invalid Args");
 		return -EINVAL;

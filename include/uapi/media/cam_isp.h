@@ -182,6 +182,10 @@ struct cam_isp_out_port_info {
  * @hbi_cnt:                    HBI count for the camif input
  * @reserved:                   Reserved field for alignment
  * @num_out_res:                number of the output resource associated
+ * @enable_binning:             CSID binning enable (Xiaomi). Always present:
+ *                              the camera HAL places the output resources
+ *                              after these two fields
+ * @binning_mode:               CSID binning mode (Xiaomi)
  * @data:                       payload that contains the output resources
  *
  */
@@ -210,10 +214,8 @@ struct cam_isp_in_port_info {
 	uint32_t                        hbi_cnt;
 	uint32_t                        reserved;
 	uint32_t                        num_out_res;
-#if defined (CONFIG_CSID_CAMERA) || defined (DRACO_CAM)  || defined (TUCANA_CAM)
 	uint32_t                        enable_binning;
 	uint32_t                        binning_mode;
-#endif
 	struct cam_isp_out_port_info    data[1];
 };
 

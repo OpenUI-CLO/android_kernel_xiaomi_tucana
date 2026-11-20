@@ -22,6 +22,9 @@
  * @ois_slot_id      :  OIS slot id which connected to sensor
  * @flash_slot_id    :  Flash slot id which connected to sensor
  * @csiphy_slot_id   :  CSIphy slot id which connected to sensor
+ * @soft_flash_slot_id : Soft (I2C) flash slot id which connected to sensor,
+ *                     -1 if none. Always present: the camera HAL asks for
+ *                     44 bytes, whatever the kernel configuration
  *
  */
 struct  cam_sensor_query_cap {
@@ -35,9 +38,7 @@ struct  cam_sensor_query_cap {
 	uint32_t        ois_slot_id;
 	uint32_t        flash_slot_id;
 	uint32_t        csiphy_slot_id;
-#if defined (CONFIG_SOFTLED_CAMERA) || defined (TUCANA_CAM) || defined(TOCO_CAM)
 	uint32_t        soft_flash_slot_id;
-#endif
 } __attribute__((packed));
 
 /**
