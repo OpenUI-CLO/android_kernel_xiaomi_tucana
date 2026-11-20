@@ -943,9 +943,23 @@ int32_t cam_actuator_driver_cmd(struct cam_actuator_ctrl_t *a_ctrl,
 		int ret = 0;
 		int i;
 
-		rc = copy_from_user(&user_reg_setting, (void __user *)cmd->handle, sizeof(user_reg_setting));
-		if (rc < 0) {
+		if (copy_from_user(&user_reg_setting,
+			(void __user *)cmd->handle,
+			sizeof(user_reg_setting))) {
 			CAM_ERR(CAM_ACTUATOR, "Copy data from user space failed");
+			rc = -EFAULT;
+			goto release_mutex;
+		}
+		if (user_reg_setting.size == 0 ||
+			user_reg_setting.size > CAM_SENSOR_REG_RW_MAX ||
+			user_reg_setting.addr_type <= CAMERA_SENSOR_I2C_TYPE_INVALID ||
+			user_reg_setting.addr_type >= CAMERA_SENSOR_I2C_TYPE_MAX ||
+			user_reg_setting.data_type <= CAMERA_SENSOR_I2C_TYPE_INVALID ||
+			user_reg_setting.data_type >= CAMERA_SENSOR_I2C_TYPE_MAX) {
+			CAM_ERR(CAM_ACTUATOR, "Invalid reg setting: size %u types %d %d",
+				user_reg_setting.size, user_reg_setting.addr_type,
+				user_reg_setting.data_type);
+			rc = -EINVAL;
 			goto release_mutex;
 		}
 
@@ -958,9 +972,9 @@ int32_t cam_actuator_driver_cmd(struct cam_actuator_ctrl_t *a_ctrl,
 			goto release_mutex;
 		}
 
-		rc = copy_from_user(i2c_reg_setting, (void __user *)user_reg_setting.reg_setting,
-			sizeof(struct cam_sensor_i2c_reg_array) * user_reg_setting.size);
-		if (rc < 0) {
+		if (copy_from_user(i2c_reg_setting, (void __user *)user_reg_setting.reg_setting,
+			sizeof(struct cam_sensor_i2c_reg_array) * user_reg_setting.size)) {
+			rc = -EFAULT;
 			CAM_ERR(CAM_ACTUATOR, "Copy i2c setting from user space failed");
 			kfree(i2c_reg_setting);
 			goto release_mutex;

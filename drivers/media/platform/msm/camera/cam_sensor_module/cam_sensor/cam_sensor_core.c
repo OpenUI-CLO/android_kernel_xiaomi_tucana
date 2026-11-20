@@ -1012,9 +1012,49 @@ int32_t cam_sensor_driver_cmd(struct cam_sensor_ctrl_t *s_ctrl,
 		struct cam_sensor_i2c_reg_array *i2c_reg_setting = NULL;
 		int i;
 
-		rc = copy_from_user(&user_reg_setting, (void __user *)cmd->handle, sizeof(user_reg_setting));
-		if (rc < 0) {
+		/*
+		 * CAM_UPDATE_REG and CAM_READ_REG exchange these two
+		 * structures with user space, with the layout of MIUI R's
+		 * camera HAL (CamX), although they are not in the UAPI.
+		 */
+		(void)BUILD_BUG_ON_ZERO(
+			sizeof(struct cam_sensor_i2c_reg_setting) != 24);
+		(void)BUILD_BUG_ON_ZERO(offsetof(
+			struct cam_sensor_i2c_reg_setting, size) != 8);
+		(void)BUILD_BUG_ON_ZERO(offsetof(
+			struct cam_sensor_i2c_reg_setting, addr_type) != 12);
+		(void)BUILD_BUG_ON_ZERO(offsetof(
+			struct cam_sensor_i2c_reg_setting, data_type) != 16);
+		(void)BUILD_BUG_ON_ZERO(offsetof(
+			struct cam_sensor_i2c_reg_setting, delay) != 20);
+		(void)BUILD_BUG_ON_ZERO(
+			sizeof(struct cam_sensor_i2c_reg_array) != 16);
+		(void)BUILD_BUG_ON_ZERO(offsetof(
+			struct cam_sensor_i2c_reg_array, reg_data) != 4);
+
+		if (copy_from_user(&user_reg_setting,
+			(void __user *)cmd->handle,
+			sizeof(user_reg_setting))) {
 			CAM_ERR(CAM_SENSOR, "Copy data from user space failed\n");
+			rc = -EFAULT;
+			goto release_mutex;
+		}
+		if (user_reg_setting.size == 0 ||
+			user_reg_setting.size > CAM_SENSOR_REG_RW_MAX ||
+			user_reg_setting.addr_type <= CAMERA_SENSOR_I2C_TYPE_INVALID ||
+			user_reg_setting.addr_type >= CAMERA_SENSOR_I2C_TYPE_MAX ||
+			user_reg_setting.data_type <= CAMERA_SENSOR_I2C_TYPE_INVALID ||
+			user_reg_setting.data_type >= CAMERA_SENSOR_I2C_TYPE_MAX) {
+			CAM_ERR(CAM_SENSOR, "Invalid reg setting: size %u types %d %d",
+				user_reg_setting.size, user_reg_setting.addr_type,
+				user_reg_setting.data_type);
+			rc = -EINVAL;
+			goto release_mutex;
+		}
+		if (user_reg_setting.delay > CAM_SENSOR_REG_RW_MAX_DELAY) {
+			CAM_ERR(CAM_SENSOR, "Invalid reg setting delay: %u ms",
+				user_reg_setting.delay);
+			rc = -EINVAL;
 			goto release_mutex;
 		}
 
@@ -1027,9 +1067,9 @@ int32_t cam_sensor_driver_cmd(struct cam_sensor_ctrl_t *s_ctrl,
 			goto release_mutex;
 		}
 
-		rc = copy_from_user(i2c_reg_setting, (void __user *)user_reg_setting.reg_setting,
-			sizeof(struct cam_sensor_i2c_reg_array) * user_reg_setting.size);
-		if (rc < 0) {
+		if (copy_from_user(i2c_reg_setting, (void __user *)user_reg_setting.reg_setting,
+			sizeof(struct cam_sensor_i2c_reg_array) * user_reg_setting.size)) {
+			rc = -EFAULT;
 			CAM_ERR(CAM_SENSOR, "Copy i2c setting from user space failed\n");
 			kfree(i2c_reg_setting);
 			goto release_mutex;
@@ -1054,9 +1094,23 @@ int32_t cam_sensor_driver_cmd(struct cam_sensor_ctrl_t *s_ctrl,
 		int ret = 0;
 		int i;
 
-		rc = copy_from_user(&user_reg_setting, (void __user *)cmd->handle, sizeof(user_reg_setting));
-		if (rc < 0) {
+		if (copy_from_user(&user_reg_setting,
+			(void __user *)cmd->handle,
+			sizeof(user_reg_setting))) {
 			CAM_ERR(CAM_SENSOR, "Copy data from user space failed");
+			rc = -EFAULT;
+			goto release_mutex;
+		}
+		if (user_reg_setting.size == 0 ||
+			user_reg_setting.size > CAM_SENSOR_REG_RW_MAX ||
+			user_reg_setting.addr_type <= CAMERA_SENSOR_I2C_TYPE_INVALID ||
+			user_reg_setting.addr_type >= CAMERA_SENSOR_I2C_TYPE_MAX ||
+			user_reg_setting.data_type <= CAMERA_SENSOR_I2C_TYPE_INVALID ||
+			user_reg_setting.data_type >= CAMERA_SENSOR_I2C_TYPE_MAX) {
+			CAM_ERR(CAM_SENSOR, "Invalid reg setting: size %u types %d %d",
+				user_reg_setting.size, user_reg_setting.addr_type,
+				user_reg_setting.data_type);
+			rc = -EINVAL;
 			goto release_mutex;
 		}
 
@@ -1069,9 +1123,9 @@ int32_t cam_sensor_driver_cmd(struct cam_sensor_ctrl_t *s_ctrl,
 			goto release_mutex;
 		}
 
-		rc = copy_from_user(i2c_reg_setting, (void __user *)user_reg_setting.reg_setting,
-			sizeof(struct cam_sensor_i2c_reg_array) * user_reg_setting.size);
-		if (rc < 0) {
+		if (copy_from_user(i2c_reg_setting, (void __user *)user_reg_setting.reg_setting,
+			sizeof(struct cam_sensor_i2c_reg_array) * user_reg_setting.size)) {
+			rc = -EFAULT;
 			CAM_ERR(CAM_SENSOR, "Copy i2c setting from user space failed");
 			kfree(i2c_reg_setting);
 			goto release_mutex;

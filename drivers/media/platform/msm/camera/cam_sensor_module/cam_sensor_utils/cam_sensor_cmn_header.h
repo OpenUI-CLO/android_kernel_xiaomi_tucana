@@ -280,6 +280,15 @@ struct cam_sensor_i2c_reg_array {
 	uint32_t data_mask;
 };
 
+/* Most registers that CAM_UPDATE_REG and CAM_READ_REG take at once */
+#define CAM_SENSOR_REG_RW_MAX 1024
+/*
+ * Longest delay, in ms, after the writes of a CAM_UPDATE_REG. The CCI
+ * and QUP I2C layers wait up to 20 ms with usleep_range() and longer
+ * delays with msleep(), with the mutex of the sensor held.
+ */
+#define CAM_SENSOR_REG_RW_MAX_DELAY 20
+
 struct cam_sensor_i2c_reg_setting {
 	struct cam_sensor_i2c_reg_array *reg_setting;
 	unsigned short size;
