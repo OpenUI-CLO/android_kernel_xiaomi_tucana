@@ -206,6 +206,13 @@ static int qc3_get_bms_fastcharge_mode(void)
 	union power_supply_propval pval = {0,};
 	int rc;
 
+	/*
+	 * [openui] D47 (b): a fast charge mode that cannot be read counts
+	 * as off, so the battery voltage limit falls back to the one
+	 * without FFC (bat_volt_max, 4.40 V) instead of keeping the last
+	 */
+	pm_state.bms_fastcharge_mode = false;
+
 	cp_get_bms_psy();
 
 	if (!pm_state.bms_psy)

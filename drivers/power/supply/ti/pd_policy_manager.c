@@ -315,21 +315,23 @@ static int usbpd_get_effective_fcc_val(struct usbpd_pm *pdpm)
 
 static int usbpd_config_max_vbat(struct usbpd_pm *pdpm)
 {
-	int ret;
-	bool ffc_enable;
+	int ret = -ENODEV;
+	bool ffc_enable = false;
 	union power_supply_propval val = {0,};
 
-	usbpd_check_cp_psy(pdpm);
 	usbpd_check_bms_psy(pdpm);
 
-	if (!pdpm->cp_psy || !pdpm->bms_psy)
-		return -ENODEV;
-
-	ret = power_supply_get_property(pdpm->bms_psy, POWER_SUPPLY_PROP_FASTCHARGE_MODE, &val);
-	if (ret)
-		return ret;
-	else
-		ffc_enable = val.intval;
+	/*
+	 * [openui] D47 (b): when the fast charge mode of the gauge cannot
+	 * be read, take the limit without FFC (bat_volt_max, 4.40 V)
+	 * instead of keeping the last one, which could be that of FFC
+	 */
+	if (pdpm->bms_psy) {
+		ret = power_supply_get_property(pdpm->bms_psy,
+				POWER_SUPPLY_PROP_FASTCHARGE_MODE, &val);
+		if (!ret)
+			ffc_enable = val.intval;
+	}
 
 	if (ffc_enable)
 		pm_config.bat_volt_lp_lmt = pdpm->ffc_bat_volt_max;
