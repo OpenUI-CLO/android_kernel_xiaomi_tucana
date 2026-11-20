@@ -901,6 +901,9 @@ int smblib_set_fastcharge_mode(struct smb_charger *chg, bool enable)
 		if (rc < 0 || !pval.intval)
 			enable = false;
 	}
+	/* [openui] D47 (a): no FFC while the battery is reported missing */
+	if (enable && READ_ONCE(chg->batt_missing_block))
+		enable = false;
 
 	/*
 	 * [openui] A read or a write of the gauge that fails turns FFC off
@@ -1458,11 +1461,16 @@ static int smblib_notifier_call(struct notifier_block *nb,
 		}
 	}
 
-	/* [openui] D11b: the battery temperature gates the lifted limit */
+	/*
+	 * [openui] D11b: the battery temperature gates the lifted limit.
+	 * D47 (a): the battery presence stops or allows charging.
+	 */
 	if (!strcmp(psy->desc->name, "battery") &&
-			ev == PSY_EVENT_PROP_CHANGED)
+			ev == PSY_EVENT_PROP_CHANGED) {
 		mod_delayed_work(system_wq,
 				&chg->batt_verify_update_work, 0);
+		mod_delayed_work(system_wq, &chg->batt_missing_work, 0);
+	}
 
 	if (chg->jeita_configured == JEITA_CFG_NONE)
 		schedule_work(&chg->jeita_update_work);
@@ -2876,7 +2884,9 @@ int smblib_set_prop_battery_slowly_charging(struct smb_charger *chg,
 int smblib_get_prop_battery_bq_input_suspend(struct smb_charger *chg,
 					union power_supply_propval *val)
 {
-	val->intval = chg->bq_input_suspend;
+	/* [openui] D47 (a): no charge pump while the battery is missing */
+	val->intval = chg->bq_input_suspend ||
+			READ_ONCE(chg->batt_missing_block);
 	return 0;
 }
 
@@ -9773,6 +9783,52 @@ int smblib_set_unverified_full_current(struct smb_charger *chg, int val)
 	return 0;
 }
 
+/*
+ * [openui] D47 (a). The charger reports the battery missing when the NTC
+ * or ID line of the pack is open (a broken NTC, a loose connector) or its
+ * terminal is gone. The gauge then gives 25 C, and step-chg drops its
+ * JEITA and step charging votes, so an authenticated pack would charge
+ * through the pump and with fast full charge, up to 5.9 A and 4.45 V,
+ * with no limit by temperature, as with Xiaomi's code and MIUI R's stock
+ * kernel. While the battery is reported missing, or its presence cannot
+ * be read: charging is disabled, fast full charge is turned off and
+ * refused, and the pump managers see bq_input_suspend set. When it is
+ * back, this lasts until software JEITA votes the charge current again,
+ * checked every 2 s.
+ */
+#define BATT_MISSING_RECHECK_MS		2000
+
+static void smblib_batt_missing_work(struct work_struct *work)
+{
+	struct smb_charger *chg = container_of(work, struct smb_charger,
+						batt_missing_work.work);
+	union power_supply_propval pval = {0, };
+	bool present, block;
+
+	present = smblib_get_prop_batt_present(chg, &pval) >= 0 &&
+			pval.intval;
+	if (!present)
+		block = true;
+	else
+		block = chg->batt_missing_block && chg->sw_jeita_enabled &&
+			!is_client_vote_enabled(chg->fcc_votable, JEITA_VOTER);
+
+	if (block != chg->batt_missing_block) {
+		WRITE_ONCE(chg->batt_missing_block, block);
+		pr_warn("%s: battery %s, charging %s\n", chg->name,
+			present ? "present" : "reported missing",
+			block ? "stopped" : "allowed again");
+	}
+
+	vote(chg->chg_disable_votable, BATT_MISSING_VOTER, block, 0);
+	if (block && chg->support_ffc && smblib_get_fastcharge_mode(chg))
+		smblib_set_fastcharge_mode(chg, false);
+
+	if (block && present)
+		schedule_delayed_work(&chg->batt_missing_work,
+				msecs_to_jiffies(BATT_MISSING_RECHECK_MS));
+}
+
 static int smblib_create_votables(struct smb_charger *chg)
 {
 	int rc = 0;
@@ -9959,6 +10015,7 @@ int smblib_init(struct smb_charger *chg)
 	INIT_DELAYED_WORK(&chg->lpd_detach_work, smblib_lpd_detach_work);
 	INIT_DELAYED_WORK(&chg->batt_verify_update_work,
 					smblib_batt_verify_update_work);
+	INIT_DELAYED_WORK(&chg->batt_missing_work, smblib_batt_missing_work);
 	INIT_DELAYED_WORK(&chg->raise_qc3_vbus_work, smblib_raise_qc3_vbus_work);
 	INIT_DELAYED_WORK(&chg->charger_type_recheck, smblib_charger_type_recheck);
 	INIT_DELAYED_WORK(&chg->status_report_work, smblib_status_report_work);
@@ -10146,6 +10203,7 @@ int smblib_deinit(struct smb_charger *chg)
 		cancel_delayed_work_sync(&chg->lpd_ra_open_work);
 		cancel_delayed_work_sync(&chg->lpd_detach_work);
 		cancel_delayed_work_sync(&chg->batt_verify_update_work);
+		cancel_delayed_work_sync(&chg->batt_missing_work);
 		cancel_delayed_work_sync(&chg->raise_qc3_vbus_work);
 		cancel_delayed_work_sync(&chg->charger_type_recheck);
 		cancel_delayed_work_sync(&chg->status_report_work);

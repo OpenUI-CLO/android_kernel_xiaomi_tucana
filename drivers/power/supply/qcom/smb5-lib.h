@@ -102,6 +102,8 @@ enum print_reason {
 #define CC_MODE_VOTER			"CC_MODE_VOTER"
 #define MAIN_FCC_VOTER			"MAIN_FCC_VOTER"
 #define BATT_VERIFY_VOTER		"BATT_VERIFY_VOTER"
+/* [openui] D47 (a): no charging while the battery is reported missing */
+#define BATT_MISSING_VOTER		"BATT_MISSING_VOTER"
 
 #define PD_VERIFED_VOTER		"PD_VERIFED_VOTER"
 #define PD_REMOVE_COMP_VOTER		"PD_REMOVE_COMP_VOTER"
@@ -611,6 +613,7 @@ struct smb_charger {
 	struct delayed_work	uusb_otg_work;
 	struct delayed_work	bb_removal_work;
 	struct delayed_work	batt_verify_update_work;
+	struct delayed_work	batt_missing_work;
 	struct delayed_work	raise_qc3_vbus_work;
 	struct delayed_work	lpd_ra_open_work;
 	struct delayed_work	lpd_detach_work;
@@ -855,6 +858,8 @@ struct smb_charger {
 	bool			slowly_charging;
 	bool			already_start_step_charge_work;
 	bool			bq_input_suspend;
+	/* [openui] D47 (a): the battery was reported missing */
+	bool			batt_missing_block;
 
 	/* support status support when driver probe*/
 	bool			early_status_report;
