@@ -50,6 +50,10 @@ static long xiaomi_touch_dev_ioctl(struct file *file, unsigned int cmd,
 	struct xiaomi_touch *dev;
 	int user_cmd = _IOC_NR(cmd);
 
+	/* [openui] the requests drive the controller: need a writable fd */
+	if (!(file->f_mode & FMODE_WRITE))
+		return -EBADF;
+
 	if (!pdata || !pdata->touch_data || !pdata->device) {
 		MI_TOUCH_LOGE(1, "%s %s: invalid memory\n", MI_TAG, __func__);
 		return -ENOMEM;
