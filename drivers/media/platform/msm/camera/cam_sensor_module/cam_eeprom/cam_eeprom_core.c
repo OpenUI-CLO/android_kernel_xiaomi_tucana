@@ -451,6 +451,7 @@ static int32_t cam_eeprom_parse_memory_map(
 	int32_t                            cnt = 0;
 	int32_t                            processed_size = 0;
 	uint8_t                            generic_op_code;
+	uint8_t                            cmd_type;
 	struct cam_eeprom_memory_map_t    *map = data->map;
 	struct common_header              *cmm_hdr =
 		(struct common_header *)cmd_buf;
@@ -462,14 +463,31 @@ static int32_t cam_eeprom_parse_memory_map(
 	struct cam_cmd_unconditional_wait *i2c_uncond_wait = NULL;
 	size_t                             validate_size = 0;
 
-	generic_op_code = cmm_hdr->third_byte;
+	/*
+	 * The command buffer is shared with user space: read the type and
+	 * the operation of the command once, check the size of the command
+	 * that they select and parse it with the same values.
+	 */
+	cmd_type = READ_ONCE(cmm_hdr->cmd_type);
+	generic_op_code = READ_ONCE(cmm_hdr->third_byte);
 
-	if (cmm_hdr->cmd_type == CAMERA_SENSOR_CMD_TYPE_I2C_RNDM_WR)
+	if (cmd_type == CAMERA_SENSOR_CMD_TYPE_I2C_RNDM_WR)
 		validate_size = sizeof(struct cam_cmd_i2c_random_wr);
-	else if (cmm_hdr->cmd_type == CAMERA_SENSOR_CMD_TYPE_I2C_CONT_RD)
+	else if (cmd_type == CAMERA_SENSOR_CMD_TYPE_I2C_CONT_RD)
 		validate_size = sizeof(struct cam_cmd_i2c_continuous_rd);
-	else if (cmm_hdr->cmd_type == CAMERA_SENSOR_CMD_TYPE_WAIT)
+	else if ((cmd_type == CAMERA_SENSOR_CMD_TYPE_WAIT) &&
+		(generic_op_code == CAMERA_SENSOR_WAIT_OP_COND))
+		validate_size = sizeof(struct cam_cmd_conditional_wait);
+	else if ((cmd_type == CAMERA_SENSOR_CMD_TYPE_WAIT) &&
+		((generic_op_code == CAMERA_SENSOR_WAIT_OP_HW_UCND) ||
+		(generic_op_code == CAMERA_SENSOR_WAIT_OP_SW_UCND)))
 		validate_size = sizeof(struct cam_cmd_unconditional_wait);
+
+	if (!validate_size) {
+		CAM_ERR(CAM_EEPROM, "Invalid memory map cmd: type %u op %u",
+			cmd_type, generic_op_code);
+		return -EINVAL;
+	}
 
 	if (remain_buf_len < validate_size ||
 	    *num_map >= (MSM_EEPROM_MAX_MEM_MAP_CNT *
@@ -478,7 +496,7 @@ static int32_t cam_eeprom_parse_memory_map(
 		return -EINVAL;
 	}
 
-	switch (cmm_hdr->cmd_type) {
+	switch (cmd_type) {
 	case CAMERA_SENSOR_CMD_TYPE_I2C_RNDM_WR:
 		i2c_random_wr = (struct cam_cmd_i2c_random_wr *)cmd_buf;
 		count = READ_ONCE(i2c_random_wr->header.count);
@@ -548,20 +566,29 @@ static int32_t cam_eeprom_parse_memory_map(
 				sizeof(struct cam_cmd_unconditional_wait);
 
 			if (*num_map < 1) {
+				/*
+				 * No map entry precedes this delay. The caller
+				 * used to ignore this error and step over the
+				 * command: skip it in the same way, now that
+				 * an error stops the parser.
+				 */
 				CAM_ERR(CAM_EEPROM,
 					"invalid map number, num_map=%d",
 					*num_map);
-				return -EINVAL;
+			} else {
+				/*
+				 * Though delay is added all of them, but
+				 * delay will be applicable to only one of them
+				 * as only one of them will have valid_size set
+				 * to >= 1.
+				 */
+				map[*num_map - 1].mem.delay =
+					i2c_uncond_wait->delay;
+				map[*num_map - 1].page.delay =
+					i2c_uncond_wait->delay;
+				map[*num_map - 1].pageen.delay =
+					i2c_uncond_wait->delay;
 			}
-
-			/*
-			 * Though delay is added all of them, but delay will
-			 * be applicable to only one of them as only one of
-			 * them will have valid_size set to >= 1.
-			 */
-			map[*num_map - 1].mem.delay = i2c_uncond_wait->delay;
-			map[*num_map - 1].page.delay = i2c_uncond_wait->delay;
-			map[*num_map - 1].pageen.delay = i2c_uncond_wait->delay;
 		} else if (generic_op_code ==
 			CAMERA_SENSOR_WAIT_OP_COND) {
 			i2c_poll = (struct cam_cmd_conditional_wait *)cmd_buf;
@@ -726,12 +753,21 @@ static int32_t cam_eeprom_init_pkt_parser(struct cam_eeprom_ctrl_t *e_ctrl,
 					&cmd_length_in_bytes, &num_map,
 					(remain_len -
 					processed_cmd_buf_in_bytes));
+				if (rc) {
+					CAM_ERR(CAM_EEPROM,
+						"Failed to parse the memory map: %d",
+						rc);
+					goto rel_cmd_buf;
+				}
 				processed_cmd_buf_in_bytes +=
 					cmd_length_in_bytes;
 				cmd_buf += cmd_length_in_bytes/sizeof(uint32_t);
 				break;
 			default:
-				break;
+				CAM_ERR(CAM_EEPROM, "Invalid cmd_type %u",
+					cmm_hdr->cmd_type);
+				rc = -EINVAL;
+				goto rel_cmd_buf;
 			}
 		}
 		e_ctrl->cal_data.num_map = num_map + 1;
@@ -935,6 +971,17 @@ static int32_t cam_eeprom_pkt_parse(struct cam_eeprom_ctrl_t *e_ctrl, void *arg)
 		if (rc) {
 			CAM_ERR(CAM_EEPROM,
 				"Failed in parsing the pkt");
+			/* Free what the parser took; keep the state */
+			vfree(e_ctrl->cal_data.map);
+			e_ctrl->cal_data.map = NULL;
+			e_ctrl->cal_data.num_data = 0;
+			e_ctrl->cal_data.num_map = 0;
+			kfree(power_info->power_setting);
+			kfree(power_info->power_down_setting);
+			power_info->power_setting = NULL;
+			power_info->power_down_setting = NULL;
+			power_info->power_setting_size = 0;
+			power_info->power_down_setting_size = 0;
 			goto release_buf;
 		}
 
