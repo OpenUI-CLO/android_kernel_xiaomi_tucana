@@ -172,7 +172,7 @@ int32_t cam_sensor_handle_random_write(
 	struct cam_cmd_i2c_random_wr *cam_cmd_i2c_random_wr,
 	uint16_t payload_count,
 	struct i2c_settings_array *i2c_reg_settings,
-	uint16_t *cmd_length_in_bytes, int32_t *offset,
+	uint32_t *cmd_length_in_bytes, int32_t *offset,
 	struct list_head **list)
 {
 	struct i2c_settings_list  *i2c_list;
@@ -212,7 +212,7 @@ static int32_t cam_sensor_handle_continuous_write(
 	struct cam_cmd_i2c_continuous_wr *cam_cmd_i2c_continuous_wr,
 	uint16_t payload_count,
 	struct i2c_settings_array *i2c_reg_settings,
-	uint16_t *cmd_length_in_bytes, int32_t *offset,
+	uint32_t *cmd_length_in_bytes, int32_t *offset,
 	struct list_head **list)
 {
 	struct i2c_settings_list *i2c_list;
@@ -312,7 +312,7 @@ int cam_sensor_i2c_command_parser(
 	int16_t                   rc = 0, i = 0;
 	size_t                    len_of_buff = 0;
 	uintptr_t                  generic_ptr;
-	uint16_t                  cmd_length_in_bytes = 0;
+	uint32_t                  cmd_length_in_bytes = 0;
 	size_t                    remain_len = 0;
 	size_t                    tot_size = 0;
 
@@ -370,7 +370,7 @@ int cam_sensor_i2c_command_parser(
 			generic_op_code = cmm_hdr->third_byte;
 			switch (cmm_hdr->cmd_type) {
 			case CAMERA_SENSOR_CMD_TYPE_I2C_RNDM_WR: {
-				uint16_t cmd_length_in_bytes   = 0;
+				uint32_t cmd_length_in_bytes   = 0;
 				uint16_t payload_count;
 				struct cam_cmd_i2c_random_wr
 					*cam_cmd_i2c_random_wr =
@@ -413,7 +413,7 @@ int cam_sensor_i2c_command_parser(
 				break;
 			}
 			case CAMERA_SENSOR_CMD_TYPE_I2C_CONT_WR: {
-				uint16_t cmd_length_in_bytes   = 0;
+				uint32_t cmd_length_in_bytes   = 0;
 				uint16_t payload_count;
 				struct cam_cmd_i2c_continuous_wr
 				*cam_cmd_i2c_continuous_wr =

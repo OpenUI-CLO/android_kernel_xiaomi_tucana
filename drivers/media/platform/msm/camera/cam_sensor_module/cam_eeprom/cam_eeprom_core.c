@@ -444,7 +444,7 @@ static int32_t cam_eeprom_update_slaveInfo(struct cam_eeprom_ctrl_t *e_ctrl,
  */
 static int32_t cam_eeprom_parse_memory_map(
 	struct cam_eeprom_memory_block_t *data,
-	void *cmd_buf, int cmd_length, uint16_t *cmd_length_bytes,
+	void *cmd_buf, int cmd_length, uint32_t *cmd_length_bytes,
 	int *num_map, size_t remain_buf_len)
 {
 	int32_t                            rc = 0;
@@ -454,7 +454,7 @@ static int32_t cam_eeprom_parse_memory_map(
 	struct cam_eeprom_memory_map_t    *map = data->map;
 	struct common_header              *cmm_hdr =
 		(struct common_header *)cmd_buf;
-	uint16_t                           cmd_length_in_bytes = 0;
+	uint32_t                           cmd_length_in_bytes = 0;
 	uint16_t                           count = 0;
 	struct cam_cmd_i2c_random_wr      *i2c_random_wr = NULL;
 	struct cam_cmd_i2c_continuous_rd  *i2c_cont_rd = NULL;
@@ -608,7 +608,7 @@ static int32_t cam_eeprom_init_pkt_parser(struct cam_eeprom_ctrl_t *e_ctrl,
 	uint32_t                        total_cmd_buf_in_bytes = 0;
 	uint32_t                        processed_cmd_buf_in_bytes = 0;
 	struct common_header           *cmm_hdr = NULL;
-	uint16_t                        cmd_length_in_bytes = 0;
+	uint32_t                        cmd_length_in_bytes = 0;
 	struct cam_cmd_i2c_info        *i2c_info = NULL;
 	int                             num_map = -1;
 	struct cam_eeprom_memory_map_t *map = NULL;
