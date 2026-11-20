@@ -2360,7 +2360,9 @@ static irqreturn_t bq2597x_charger_interrupt(int irq, void *dev_id)
 	bq2597x_charger_info(bq);
 	bq2597x_dump_reg(bq);
 	mutex_unlock(&bq->irq_complete);
-	power_supply_changed(bq->fc2_psy);
+	/* [openui] the IRQ is requested before the supply is registered */
+	if (!IS_ERR_OR_NULL(bq->fc2_psy))
+		power_supply_changed(bq->fc2_psy);
 
 	return IRQ_HANDLED;
 }
@@ -2517,10 +2519,12 @@ static int bq2597x_charger_probe(struct i2c_client *client,
 		return ret;
 	}
 
-	ret = bq2597x_psy_register(bq);
-	if (ret)
-		return ret;
-
+	/*
+	 * [openui] The supply is registered last. Once it is, the PD and
+	 * QC3 managers, step-chg and the SMB5 hold it, so nothing after it
+	 * may fail the probe; and it is devm, so it is not unregistered by
+	 * hand: the error paths and remove() did, a double unregister.
+	 */
 	if (client->irq) {
 		ret = devm_request_threaded_irq(&client->dev, client->irq,
 				NULL, bq2597x_charger_interrupt,
@@ -2529,7 +2533,7 @@ static int bq2597x_charger_probe(struct i2c_client *client,
 		if (ret < 0) {
 			bq_err("request irq for irq=%d failed, ret =%d\n",
 							client->irq, ret);
-			goto err_1;
+			return ret;
 		}
 		enable_irq_wake(client->irq);
 	}
@@ -2544,13 +2548,22 @@ static int bq2597x_charger_probe(struct i2c_client *client,
 		goto err_1;
 	}
 
+	ret = bq2597x_psy_register(bq);
+	if (ret)
+		goto err_2;
+
 	determine_initial_status(bq);
 	bq_info("bq2597x probe successfully, Part Num = %d, chip_vendor = %d\n!", bq->part_no, bq->chip_vendor);
 
 	return 0;
 
+err_2:
+	sysfs_remove_group(&bq->dev->kobj, &bq2597x_attr_group);
 err_1:
-	power_supply_unregister(bq->fc2_psy);
+	debugfs_remove_recursive(bq->debug_root);
+	device_init_wakeup(bq->dev, 0);
+	if (client->irq)
+		disable_irq_wake(client->irq);
 	return ret;
 }
 
@@ -2615,13 +2628,10 @@ static int bq2597x_charger_remove(struct i2c_client *client)
 
 	bq2597x_enable_adc(bq, false);
 
-	power_supply_unregister(bq->fc2_psy);
-
-	mutex_destroy(&bq->charging_disable_lock);
-	mutex_destroy(&bq->data_lock);
-	mutex_destroy(&bq->i2c_rw_lock);
-	mutex_destroy(&bq->irq_complete);
-
+	/*
+	 * [openui] The supply is devm: it is unregistered after this, and
+	 * the IRQ freed, so the locks stay in use until then.
+	 */
 	debugfs_remove_recursive(bq->debug_root);
 
 	sysfs_remove_group(&bq->dev->kobj, &bq2597x_attr_group);
@@ -2656,6 +2666,11 @@ static struct i2c_driver bq2597x_charger_driver = {
 		.owner	= THIS_MODULE,
 		.of_match_table = bq2597x_charger_match_table,
 		.pm	= &bq2597x_pm_ops,
+		/*
+		 * [openui] no unbind from sysfs: the managers, step-chg and the
+		 * SMB5 keep the supply, and would call into the freed driver
+		 */
+		.suppress_bind_attrs = true,
 	},
 	.id_table	= bq2597x_charger_id,
 
