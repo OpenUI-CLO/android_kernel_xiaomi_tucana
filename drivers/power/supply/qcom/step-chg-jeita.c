@@ -939,17 +939,23 @@ skip_ffc_iterm:
 					|| (pval.intval == HVDCP3P5_CLASS_A_18W)
 					|| (pval.intval == HVDCP3P5_CLASS_B_27W)
 					|| (pd_authen_result == 1)) {
+			/*
+			 * [openui] A failed write of usb/fastcharge_mode no
+			 * longer returns before the JEITA votes below (the
+			 * float voltage, 4.10 V when warm): fast_mode_dis
+			 * stays as it was, so the write is tried again on the
+			 * next pass.
+			 */
 			if ((temp >= BATT_WARM_THRESHOLD || temp <= BATT_COOL_THRESHOLD)
 						&& !fast_mode_dis) {
 				pr_err("temp:%d disable fastcharge mode\n", temp);
 				pval.intval = false;
 				rc = power_supply_set_property(chip->usb_psy,
 						POWER_SUPPLY_PROP_FASTCHARGE_MODE, &pval);
-				if (rc < 0) {
+				if (rc < 0)
 					pr_err("Set fastcharge mode failed, rc=%d\n", rc);
-					return rc;
-				}
-				fast_mode_dis = true;
+				else
+					fast_mode_dis = true;
 			} else if ((temp < BATT_WARM_THRESHOLD - chip->jeita_fv_config->param.hysteresis)
 						&& (temp > BATT_COOL_THRESHOLD + chip->jeita_fv_config->param.hysteresis)
 							&& fast_mode_dis) {
@@ -957,11 +963,10 @@ skip_ffc_iterm:
 				pval.intval = true;
 				rc = power_supply_set_property(chip->usb_psy,
 						POWER_SUPPLY_PROP_FASTCHARGE_MODE, &pval);
-				if (rc < 0) {
+				if (rc < 0)
 					pr_err("Set fastcharge mode failed, rc=%d\n", rc);
-					return rc;
-				}
-				fast_mode_dis = false;
+				else
+					fast_mode_dis = false;
 			}
 		} else {
 			fast_mode_dis = false;
