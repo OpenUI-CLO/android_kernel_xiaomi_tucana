@@ -509,11 +509,12 @@ void input_event(struct input_dev *dev,
 
 		spin_lock_irqsave(&dev->event_lock, flags);
 		input_handle_event(dev, type, code, value);
-		spin_unlock_irqrestore(&dev->event_lock, flags);
-		sde_crtc_touch_notify();
 #ifdef CONFIG_LAST_TOUCH_EVENTS
+		/* [openui] device state: keep it under event_lock */
 		touch_press_release_events_collect(dev, type, code, value);
 #endif
+		spin_unlock_irqrestore(&dev->event_lock, flags);
+		sde_crtc_touch_notify();
 	}
 }
 EXPORT_SYMBOL(input_event);
