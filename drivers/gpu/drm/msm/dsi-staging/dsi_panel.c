@@ -5827,15 +5827,23 @@ int panel_disp_param_send_lock(struct dsi_panel *panel, int param)
 		panel->fod_backlight_flag = false;
 		break;
 	case DISPPARAM_ELVSS_DIMMING_ON:
-		pr_info("elvss dimming on\n");
-		((u8 *)panel->cur_mode->priv_info->cmd_sets[DSI_CMD_SET_DISP_ELVSS_DIMMING_OFF].cmds[2].msg.tx_buf)[1]
-						= (panel->elvss_dimming_cmds.rbuf[0]);
-		rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_DISP_ELVSS_DIMMING_OFF);
-		break;
 	case DISPPARAM_ELVSS_DIMMING_OFF:
-		pr_info("elvss dimming off\n");
-		((u8 *)panel->cur_mode->priv_info->cmd_sets[DSI_CMD_SET_DISP_ELVSS_DIMMING_OFF].cmds[2].msg.tx_buf)[1]
-						= (panel->elvss_dimming_cmds.rbuf[0]) & 0x7F;
+		if (temp == DISPPARAM_ELVSS_DIMMING_ON)
+			pr_info("elvss dimming on\n");
+		else
+			pr_info("elvss dimming off\n");
+		/* [openui] the F4 panels have no elvss dimming command set */
+		cmds = priv_info->cmd_sets[DSI_CMD_SET_DISP_ELVSS_DIMMING_OFF].cmds;
+		count = priv_info->cmd_sets[DSI_CMD_SET_DISP_ELVSS_DIMMING_OFF].count;
+		if (!cmds || count < 3 || !cmds[2].msg.tx_buf ||
+		    cmds[2].msg.tx_len < 2) {
+			pr_err("[%s] no elvss dimming command\n", panel->name);
+			break;
+		}
+		tx_buf = (u8 *)cmds[2].msg.tx_buf;
+		tx_buf[1] = panel->elvss_dimming_cmds.rbuf[0];
+		if (temp == DISPPARAM_ELVSS_DIMMING_OFF)
+			tx_buf[1] &= 0x7F;
 		rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_DISP_ELVSS_DIMMING_OFF);
 		break;
 	case DISPPARAM_FLAT_MODE_ON:
