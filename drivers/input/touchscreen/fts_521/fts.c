@@ -7243,6 +7243,7 @@ static int fts_probe(struct spi_device *client)
 
 	struct fts_ts_info *info = NULL;
 	int error = 0;
+	bool proc_created = false;
 	struct device_node *dp = client->dev.of_node;
 	int retval;
 	int skip_5_1 = 0;
@@ -7588,6 +7589,7 @@ static int fts_probe(struct spi_device *client)
 	error = fts_proc_init();
 	if (error < OK)
 		MI_TOUCH_LOGE(1, "%s Error: can not create /proc file! \n", tag);
+	proc_created = error >= OK;
 	device_init_wakeup(&client->dev, 1);
 	init_completion(&info->pm_resume_completion);
 /*
@@ -7697,9 +7699,20 @@ static int fts_probe(struct spi_device *client)
 	return OK;
 #ifdef CONFIG_FTS_TOUCH_COUNT_DUMP
 ProbeErrorExit_8:
+	proc_remove(info->tp_fw_version_proc);
+	proc_remove(info->tp_data_dump_proc);
+	proc_remove(info->tp_selftest_proc);
+	proc_remove(info->tp_lockdown_info_proc);
 	device_destroy(info->fts_tp_class, 0x49);
+#ifndef CONFIG_TOUCHSCREEN_XIAOMI_TOUCHFEATURE
+	/* [openui] with the touch feature, the class is xiaomi_touch's */
 	class_destroy(info->fts_tp_class);
+#endif
 	info->fts_tp_class = NULL;
+	device_init_wakeup(&client->dev, 0);
+	if (proc_created)
+		fts_proc_remove();
+	sysfs_remove_group(&client->dev.kobj, &info->attrs);
 #endif
 ProbeErrorExit_7:
 	/* [openui] fts_init_sensing() requested the IRQ for info */
