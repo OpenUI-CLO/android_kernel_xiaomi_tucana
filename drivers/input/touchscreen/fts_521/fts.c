@@ -4807,6 +4807,7 @@ static int fts_interrupt_install(struct fts_ts_info *info)
 			 FTS_TS_DRV_NAME, info)) {
 		MI_TOUCH_LOGE(1, "%s %sRequest irq failed\n", tag, __func__);
 		kfree(info->event_dispatch_table);
+		info->event_dispatch_table = NULL;
 		error = -EBUSY;
 	} else {
 		disable_irq(info->client->irq);
@@ -4824,10 +4825,11 @@ static void fts_interrupt_uninstall(struct fts_ts_info *info)
 
 	fts_disableInterrupt();
 
-	kfree(info->event_dispatch_table);
-
+	/* [openui] free_irq() waits for the handler, which reads the table */
 	free_irq(info->client->irq, info);
 
+	kfree(info->event_dispatch_table);
+	info->event_dispatch_table = NULL;
 }
 
 /**@}*/
@@ -7342,7 +7344,7 @@ static int fts_probe(struct spi_device *client)
 	if (!info->event_wq) {
 		MI_TOUCH_LOGE(1, "%s %s: Cannot create work thread\n", VENDOR_TAG, __func__);
 		error = -ENOMEM;
-		goto ProbeErrorExit_4;
+		goto ProbeErrorExit_4_1;
 	}
 
 	info->irq_wq =
@@ -7351,7 +7353,7 @@ static int fts_probe(struct spi_device *client)
 	if (!info->irq_wq) {
 		MI_TOUCH_LOGE(1, "%s %s: Cannot create irq work thread\n", VENDOR_TAG, __func__);
 		error = -ENOMEM;
-		goto ProbeErrorExit_4;
+		goto ProbeErrorExit_5;
 	}
 
 	INIT_WORK(&info->resume_work, fts_resume_work);
@@ -7517,17 +7519,20 @@ static int fts_probe(struct spi_device *client)
 	info->dma_buf = (struct fts_dma_buf *)kzalloc(sizeof(*info->dma_buf), GFP_KERNEL);
 	if (!info->dma_buf) {
 		logError(1, "%s %s:ERROR alloc mem failed!", tag, __func__);
+		error = -ENOMEM;
 		goto ProbeErrorExit_7;
 	}
 	mutex_init(&info->dma_buf->dmaBufLock);
 	info->dma_buf->rdBuf = kzalloc(PAGE_SIZE, GFP_KERNEL);
 	if (!info->dma_buf->rdBuf) {
 		logError(1, "%s %s:ERROR alloc mem failed!", tag, __func__);
+		error = -ENOMEM;
 		goto ProbeErrorExit_7;
 	}
 	info->dma_buf->wrBuf = kzalloc(PAGE_SIZE, GFP_KERNEL);
 	if (!info->dma_buf->wrBuf) {
 		logError(1, "%s %s:ERROR alloc mem failed!", tag, __func__);
+		error = -ENOMEM;
 		goto ProbeErrorExit_7;
 	}
 #endif
@@ -7611,6 +7616,7 @@ static int fts_probe(struct spi_device *client)
 		MI_TOUCH_LOGE(1,
 			 "%s ERROR: Failed to create device for the sysfs!\n",
 			 tag);
+		error = PTR_ERR(info->fts_touch_dev);
 		goto ProbeErrorExit_8;
 	}
 
@@ -7663,6 +7669,7 @@ static int fts_probe(struct spi_device *client)
 	if (!info->touch_feature_wq) {
 		MI_TOUCH_LOGE(1, "%s %s: Cannot create touch feature work thread\n",
 			tag, __func__);
+		error = -ENOMEM;
 		goto ProbeErrorExit_8;
 	}
 	INIT_WORK(&info->cmd_update_work, fts_cmd_update_work);
@@ -7695,6 +7702,11 @@ ProbeErrorExit_8:
 	info->fts_tp_class = NULL;
 #endif
 ProbeErrorExit_7:
+	/* [openui] fts_init_sensing() requested the IRQ for info */
+	if (info->event_dispatch_table) {
+		fts_interrupt_uninstall(info);
+		lpm_disable_for_input(false);
+	}
 #ifdef CONFIG_SECURE_TOUCH
 	fts_secure_remove(info);
 #endif
@@ -7718,7 +7730,14 @@ ProbeErrorExit_5_1:
 		input_free_device(info->input_dev);
 
 ProbeErrorExit_5:
+	if (info->irq_wq)
+		destroy_workqueue(info->irq_wq);
 	destroy_workqueue(info->event_wq);
+
+ProbeErrorExit_4_1:
+	if (info->board->reset_gpio >= 0)
+		fts_gpio_setup(info->board->reset_gpio, false, 0, 0);
+	fts_gpio_setup(info->board->irq_gpio, false, 0, 0);
 
 ProbeErrorExit_4:
 	fts_enable_reg(info, false);
