@@ -1,4 +1,4 @@
-/* Copyright (c) 2017-2018, The Linux Foundation. All rights reserved.
+/* Copyright (c) 2017-2021, The Linux Foundation. All rights reserved.
  * Copyright (C) 2021 XiaoMi, Inc.
  *
  * This program is free software; you can redistribute it and/or modify
@@ -709,6 +709,7 @@ static int cam_jpeg_mgr_prepare_hw_update(void *hw_mgr_priv,
 	struct cam_cmd_buf_desc *cmd_desc = NULL;
 	struct cam_buf_io_cfg *io_cfg_ptr = NULL;
 	struct cam_kmd_buf_info kmd_buf;
+	uint32_t num_cmd_buf, num_io_configs;
 
 	if (!prepare_args || !hw_mgr) {
 		CAM_ERR(CAM_JPEG, "Invalid args %pK %pK",
@@ -745,11 +746,14 @@ static int cam_jpeg_mgr_prepare_hw_update(void *hw_mgr_priv,
 		return rc;
 	}
 
-	if ((packet->num_cmd_buf > 5) || !packet->num_patches ||
-		!packet->num_io_configs) {
-		CAM_ERR(CAM_JPEG, "wrong number of cmd/patch info: %u %u",
-			packet->num_cmd_buf,
-			packet->num_patches);
+	num_cmd_buf = READ_ONCE(packet->num_cmd_buf);
+	num_io_configs = READ_ONCE(packet->num_io_configs);
+	if ((num_cmd_buf > 5) || !packet->num_patches ||
+		!num_io_configs ||
+		(num_io_configs > CAM_JPEG_IMAGE_MAX)) {
+		CAM_ERR(CAM_JPEG, "wrong number of cmd/patch info: %u %u %u",
+			num_cmd_buf, packet->num_patches,
+			num_io_configs);
 		return -EINVAL;
 	}
 
@@ -775,7 +779,7 @@ static int cam_jpeg_mgr_prepare_hw_update(void *hw_mgr_priv,
 
 	prepare_args->num_out_map_entries = 0;
 
-	for (i = 0, j = 0, k = 0; i < packet->num_io_configs; i++) {
+	for (i = 0, j = 0, k = 0; i < num_io_configs; i++) {
 		if (io_cfg_ptr[i].direction == CAM_BUF_INPUT) {
 			prepare_args->in_map_entries[j].resource_handle =
 				io_cfg_ptr[i].resource_type;
@@ -809,7 +813,7 @@ static int cam_jpeg_mgr_prepare_hw_update(void *hw_mgr_priv,
 		(uint32_t)kmd_buf.offset;
 	j++;
 
-	for (i = 0; i < packet->num_cmd_buf;  i++, j++) {
+	for (i = 0; i < num_cmd_buf;  i++, j++) {
 		prepare_args->hw_update_entries[j].len =
 			(uint32_t)cmd_desc[i].length;
 		prepare_args->hw_update_entries[j].handle =
