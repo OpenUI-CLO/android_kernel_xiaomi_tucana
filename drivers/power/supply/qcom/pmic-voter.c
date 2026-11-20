@@ -619,41 +619,13 @@ static int force_active_get(void *data, u64 *val)
 	return 0;
 }
 
-static int force_active_set(void *data, u64 val)
-{
-	struct votable *votable = data;
-	int rc = 0;
-	int effective_result;
-	const char *client;
-
-	lock_votable(votable);
-	votable->force_active = !!val;
-
-	if (!votable->callback)
-		goto out;
-
-	if (votable->force_active) {
-		rc = votable->callback(votable, votable->data,
-			votable->force_val,
-			DEBUG_FORCE_CLIENT);
-	} else {
-		if (votable->override_result != -EINVAL) {
-			effective_result = votable->override_result;
-			client = votable->override_client;
-		} else {
-			effective_result = votable->effective_result;
-			client = get_client_str(votable,
-					votable->effective_client_id);
-		}
-		rc = votable->callback(votable, votable->data, effective_result,
-					client);
-	}
-out:
-	unlock_votable(votable);
-	return rc;
-}
-DEFINE_SIMPLE_ATTRIBUTE(votable_force_ops, force_active_get, force_active_set,
-		"%lld\n");
+/*
+ * [openui] force_active (0444, but root could still open it for writing),
+ * force_val and effective_val are read only: with them root could set a
+ * result over the votes, such as the FCC that the charge pump managers
+ * follow, or make vote() skip the callback.
+ */
+DEFINE_SIMPLE_ATTRIBUTE(votable_force_ops, force_active_get, NULL, "%lld\n");
 
 static int show_votable_clients(struct seq_file *m, void *data)
 {
@@ -823,7 +795,7 @@ struct votable *create_votable(const char *name,
 	}
 
 	votable->force_val_ent = debugfs_create_u32("force_val",
-					S_IFREG | 0644,
+					S_IFREG | 0444,
 					votable->root,
 					&(votable->force_val));
 
@@ -848,7 +820,7 @@ struct votable *create_votable(const char *name,
 	}
 
 	votable->effective_val_ent = debugfs_create_u32("effective_val",
-					S_IFREG | 0644,
+					S_IFREG | 0444,
 					votable->root,
 					&(votable->effective_result));
 	if (!votable->effective_val_ent) {
