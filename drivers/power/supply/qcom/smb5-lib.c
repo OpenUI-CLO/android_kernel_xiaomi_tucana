@@ -902,12 +902,18 @@ int smblib_set_fastcharge_mode(struct smb_charger *chg, bool enable)
 			enable = false;
 	}
 
+	/*
+	 * [openui] A read or a write of the gauge that fails turns FFC off
+	 * here, with the 4.40 V vote, instead of returning or skipping it:
+	 * that left FFC on, at 4.45 V for the switch charger and the pump,
+	 * also when the request was to turn it off (JEITA, charge done).
+	 */
 	/*if soc > 90 do not set fastcharge flag*/
 	rc = power_supply_get_property(chg->bms_psy,
 			POWER_SUPPLY_PROP_CAPACITY, &pval);
 	if (rc < 0) {
 		smblib_err(chg, "Couldn't get bms capacity:%d\n", rc);
-		return rc;
+		enable = false;
 	}
 
 	if (chg->use_bq_pump)
@@ -924,11 +930,9 @@ int smblib_set_fastcharge_mode(struct smb_charger *chg, bool enable)
 	rc = power_supply_get_property(chg->bms_psy,
 					POWER_SUPPLY_PROP_TEMP, &pval);
 	if (rc < 0) {
-		smblib_err(chg, "Couldn't get bms capacity:%d\n", rc);
-		goto set_term;
-	}
-
-	if (enable && (pval.intval >= chg->ffc_high_tbat || pval.intval <= chg->ffc_low_tbat)) {
+		smblib_err(chg, "Couldn't get bms temp:%d\n", rc);
+		enable = false;
+	} else if (enable && (pval.intval >= chg->ffc_high_tbat || pval.intval <= chg->ffc_low_tbat)) {
 		pr_info("tbat out of range, don't enable ffc\n");
 		enable = false;
 	}
@@ -938,7 +942,7 @@ int smblib_set_fastcharge_mode(struct smb_charger *chg, bool enable)
 			POWER_SUPPLY_PROP_FASTCHARGE_MODE, &pval);
 	if (rc < 0) {
 		smblib_err(chg, "Couldn't write fastcharge mode:%d\n", rc);
-		goto set_term;
+		enable = false;
 	}
 
 	if (enable) {
