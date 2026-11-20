@@ -647,6 +647,30 @@ multi_map_fail:
 
 }
 
+/*
+ * Undo the mappings that cam_mem_util_map_hw_va() made on the num_hdls
+ * handles of mmu_hdls[], in the region that they were mapped in, when a
+ * later step of an allocation or an import fails: the SMMU driver holds
+ * no reference of the dma_buf for them, so they must not stay once the
+ * caller drops its own.
+ */
+static void cam_mem_util_unmap_hw_va_hdls(uint32_t flags,
+	int32_t *mmu_hdls, int32_t num_hdls, int fd)
+{
+	enum cam_smmu_region_id region = CAM_SMMU_REGION_IO;
+	int i;
+
+	if (flags & CAM_MEM_FLAG_HW_SHARED_ACCESS)
+		region = CAM_SMMU_REGION_SHARED;
+
+	for (i = 0; i < num_hdls; i++) {
+		if (flags & CAM_MEM_FLAG_PROTECTED_MODE)
+			cam_smmu_unmap_stage2_iova(mmu_hdls[i], fd);
+		else
+			cam_smmu_unmap_user_iova(mmu_hdls[i], fd, region);
+	}
+}
+
 int cam_mem_mgr_alloc_and_map(struct cam_mem_mgr_alloc_cmd *cmd)
 {
 	int rc;
@@ -766,6 +790,11 @@ int cam_mem_mgr_alloc_and_map(struct cam_mem_mgr_alloc_cmd *cmd)
 
 map_kernel_fail:
 	mutex_unlock(&tbl.bufq[idx].q_lock);
+	if ((cmd->flags & CAM_MEM_FLAG_HW_READ_WRITE) ||
+		(cmd->flags & CAM_MEM_FLAG_HW_SHARED_ACCESS) ||
+		(cmd->flags & CAM_MEM_FLAG_PROTECTED_MODE))
+		cam_mem_util_unmap_hw_va_hdls(cmd->flags, cmd->mmu_hdls,
+			cmd->num_hdl, fd);
 map_hw_fail:
 	cam_mem_put_slot(idx);
 slot_fail:
@@ -832,7 +861,7 @@ int cam_mem_mgr_map(struct cam_mem_mgr_map_cmd *cmd)
 	idx = cam_mem_get_slot();
 	if (idx < 0) {
 		rc = -ENOMEM;
-		goto map_fail;
+		goto slot_fail;
 	}
 
 	mutex_lock(&tbl.bufq[idx].q_lock);
@@ -867,6 +896,11 @@ int cam_mem_mgr_map(struct cam_mem_mgr_map_cmd *cmd)
 
 	return rc;
 
+slot_fail:
+	if ((cmd->flags & CAM_MEM_FLAG_HW_READ_WRITE) ||
+		(cmd->flags & CAM_MEM_FLAG_PROTECTED_MODE))
+		cam_mem_util_unmap_hw_va_hdls(cmd->flags, cmd->mmu_hdls,
+			cmd->num_hdl, cmd->fd);
 map_fail:
 	dma_buf_put(dmabuf);
 	return rc;
