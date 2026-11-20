@@ -277,6 +277,8 @@ struct bq2597x {
 	bool irq_waiting;
 	bool irq_disabled;
 	bool resume_completed;
+	/* [openui] set on shutdown and remove: the pump stays off */
+	bool chg_en_blocked;
 
 	bool batt_present;
 	bool vbus_present;
@@ -2136,7 +2138,13 @@ static int bq2597x_charger_set_property(struct power_supply *psy,
 
 	switch (prop) {
 	case POWER_SUPPLY_PROP_CHARGING_ENABLED:
+		mutex_lock(&bq->charging_disable_lock);
+		if (val->intval && bq->chg_en_blocked) {
+			mutex_unlock(&bq->charging_disable_lock);
+			return -ESHUTDOWN;
+		}
 		bq2597x_enable_charge(bq, val->intval);
+		mutex_unlock(&bq->charging_disable_lock);
 		bq2597x_check_charge_enabled(bq, &bq->charge_enabled);
 		bq_info("POWER_SUPPLY_PROP_CHARGING_ENABLED: %s\n",
 				val->intval ? "enable" : "disable");
@@ -2622,10 +2630,25 @@ static int bq2597x_resume(struct device *dev)
 
 	return 0;
 }
+/*
+ * [openui] Switch the pump off for good, on shutdown and on remove: a
+ * reboot or a power off while flash charging left CHG_EN on, with only
+ * the chip's own VBAT_REG and BAT_OVP until the next kernel took over.
+ * The managers may still ask for the pump: that is refused.
+ */
+static void bq2597x_stop_charging(struct bq2597x *bq)
+{
+	mutex_lock(&bq->charging_disable_lock);
+	bq->chg_en_blocked = true;
+	bq2597x_enable_charge(bq, false);
+	mutex_unlock(&bq->charging_disable_lock);
+}
+
 static int bq2597x_charger_remove(struct i2c_client *client)
 {
 	struct bq2597x *bq = i2c_get_clientdata(client);
 
+	bq2597x_stop_charging(bq);
 	bq2597x_enable_adc(bq, false);
 
 	/*
@@ -2644,6 +2667,7 @@ static void bq2597x_charger_shutdown(struct i2c_client *client)
 {
 	struct bq2597x *bq = i2c_get_clientdata(client);
 
+	bq2597x_stop_charging(bq);
 	bq2597x_enable_adc(bq, false);
 }
 
