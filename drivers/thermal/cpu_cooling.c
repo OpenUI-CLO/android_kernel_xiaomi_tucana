@@ -341,27 +341,44 @@ static int cpufreq_thermal_notifier(struct notifier_block *nb,
 void cpu_limits_set_level(unsigned int cpu, unsigned int max_freq)
 {
 	struct cpufreq_cooling_device *cpufreq_cdev;
-	struct thermal_cooling_device *cdev;
+	struct thermal_cooling_device *cdev = NULL;
 	unsigned int cdev_cpu;
-	unsigned int level;
+	unsigned int level = 0;
 
+	mutex_lock(&cooling_list_lock);
 	list_for_each_entry(cpufreq_cdev, &cpufreq_cdev_list, node) {
-		sscanf(cpufreq_cdev->cdev->type, "thermal-cpufreq-%d", &cdev_cpu);
-		if (cdev_cpu == cpu) {
-			for (level = 0; level < cpufreq_cdev->max_level; level++) {
-				int target_freq = cpufreq_cdev->freq_table[level].frequency;
-				if (max_freq >= target_freq) {
-					cdev = cpufreq_cdev->cdev;
-					if (cdev)
-						cdev->ops->set_cur_state(cdev, level);
+		if (!cpufreq_cdev->cdev ||
+		    sscanf(cpufreq_cdev->cdev->type, "thermal-cpufreq-%u",
+			   &cdev_cpu) != 1 || cdev_cpu != cpu)
+			continue;
 
-					break;
-				}
+		for (level = 0; level < cpufreq_cdev->max_level; level++) {
+			if (max_freq >=
+			    cpufreq_cdev->freq_table[level].frequency) {
+				cdev = cpufreq_cdev->cdev;
+				get_device(&cdev->device);
+				break;
 			}
-
-			break;
 		}
+		break;
 	}
+	mutex_unlock(&cooling_list_lock);
+
+	if (!cdev)
+		return;
+
+	/*
+	 * Go through thermal like a write to cur_state does, so that the
+	 * zones bound to this device keep their say. set_cur_state() ends
+	 * up in the cpufreq notifier, which takes cooling_list_lock: it is
+	 * not held here.
+	 */
+	mutex_lock(&cdev->lock);
+	cdev->sysfs_cur_state_req = level;
+	cdev->updated = false;
+	mutex_unlock(&cdev->lock);
+	thermal_cdev_update(cdev);
+	put_device(&cdev->device);
 }
 
 /**
