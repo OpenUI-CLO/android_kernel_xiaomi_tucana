@@ -279,6 +279,8 @@ struct bq2597x {
 	bool resume_completed;
 	/* [openui] set on shutdown and remove: the pump stays off */
 	bool chg_en_blocked;
+	/* [openui] the ADC is off: suspended, or it could not be switched on */
+	bool adc_off;
 
 	bool batt_present;
 	bool vbus_present;
@@ -1094,6 +1096,21 @@ static int bq2597x_get_adc_data(struct bq2597x *bq, int channel,  int *result)
 	if (channel < 0 || channel >= ADC_MAX_NUM)
 		return -EINVAL;
 
+	/*
+	 * [openui] With the ADC off its result registers keep their last
+	 * values. If it could not be switched on (after a resume, or at
+	 * probe), switch it on here and give an error until then, so that
+	 * the managers take the pump as not answering instead of following
+	 * frozen readings. While suspending it is off on purpose.
+	 */
+	if (bq->adc_off && bq->resume_completed) {
+		ret = bq2597x_enable_adc(bq, true);
+		if (ret)
+			return ret;
+		bq->adc_off = false;
+		return -EAGAIN;
+	}
+
 	ret = bq2597x_read_word(bq, ADC_REG_BASE + (channel << 1), &val);
 	if (ret < 0)
 		return ret;
@@ -1823,7 +1840,7 @@ static int bq2597x_init_adc(struct bq2597x *bq)
 	if (bq->chip_vendor == SC8551)
 		sc8551_optimize_adc(bq);
 
-	bq2597x_enable_adc(bq, true);
+	bq->adc_off = !!bq2597x_enable_adc(bq, true);
 
 	return 0;
 }
@@ -2590,6 +2607,7 @@ static int bq2597x_suspend(struct device *dev)
 	bq->resume_completed = false;
 	mutex_unlock(&bq->irq_complete);
 	bq2597x_enable_adc(bq, false);
+	bq->adc_off = true;
 	cancel_delayed_work_sync(&bq->monitor_work);
 	bq_err("Suspend successfully!");
 
@@ -2612,6 +2630,16 @@ static int bq2597x_resume(struct device *dev)
 {
 	struct i2c_client *client = to_i2c_client(dev);
 	struct bq2597x *bq = i2c_get_clientdata(client);
+	int ret;
+
+	/*
+	 * [openui] Switch the ADC back on first, and check it: if it stays
+	 * off, bq2597x_get_adc_data() gives an error and tries again.
+	 */
+	ret = bq2597x_enable_adc(bq, true);
+	bq->adc_off = !!ret;
+	if (ret)
+		bq_err("Couldn't switch the ADC on after resume: %d\n", ret);
 
 	mutex_lock(&bq->irq_complete);
 	bq->resume_completed = true;
@@ -2624,7 +2652,6 @@ static int bq2597x_resume(struct device *dev)
 		mutex_unlock(&bq->irq_complete);
 	}
 
-	bq2597x_enable_adc(bq, true);
 	power_supply_changed(bq->fc2_psy);
 	bq_err("Resume successfully!");
 
