@@ -1811,6 +1811,7 @@ static int cam_ife_mgr_check_and_update_fe(
 	struct cam_isp_in_port_info       *in_port = NULL;
 	uint32_t                           in_port_length = 0;
 	uint32_t                           total_in_port_length = 0;
+	size_t                             max_input_info_size;
 
 	if (acquire_hw_info->input_info_offset >=
 		acquire_hw_info->input_info_size) {
@@ -1818,6 +1819,25 @@ static int cam_ife_mgr_check_and_update_fe(
 			"Invalid size offset 0x%x is greater then size 0x%x",
 			acquire_hw_info->input_info_offset,
 			acquire_hw_info->input_info_size);
+		return -EINVAL;
+	}
+
+	/*
+	 * The in ports, input_info_size bytes from input_info_offset on,
+	 * must lie inside the copy of the acquire info: the loops here
+	 * and in cam_ife_mgr_acquire_hw() check them only against
+	 * input_info_size, which user space sets. The caller has checked
+	 * that the copy holds a whole struct cam_isp_acquire_hw_info.
+	 */
+	max_input_info_size = acquire_info_size -
+		offsetof(struct cam_isp_acquire_hw_info, data);
+	if ((acquire_hw_info->input_info_offset > max_input_info_size) ||
+		(acquire_hw_info->input_info_size > max_input_info_size -
+		acquire_hw_info->input_info_offset)) {
+		CAM_ERR(CAM_ISP,
+			"In ports past the acquire info: offset %u size %u len %u",
+			acquire_hw_info->input_info_offset,
+			acquire_hw_info->input_info_size, acquire_info_size);
 		return -EINVAL;
 	}
 
@@ -1852,10 +1872,8 @@ static int cam_ife_mgr_check_and_update_fe(
 		}
 		CAM_DBG(CAM_ISP, "in_port%d res_type %d", i,
 			in_port->res_type);
-		if (in_port->res_type == CAM_ISP_IFE_IN_RES_RD) {
+		if (in_port->res_type == CAM_ISP_IFE_IN_RES_RD)
 			ife_ctx->is_fe_enable = true;
-			break;
-		}
 
 		in_port = (struct cam_isp_in_port_info *)((uint8_t *)in_port +
 			in_port_length);
