@@ -550,10 +550,12 @@ release_firmware:
 }
 #ifdef ENABLE_OIS_EIS
 static int cam_ois_get_data(struct cam_ois_ctrl_t *o_ctrl,
-		struct cam_packet *csl_packet)
+		struct cam_packet *csl_packet, size_t remain_len)
 {
 	struct cam_buf_io_cfg *io_cfg;
 	uint32_t              i = 0;
+	uint32_t              io_cfg_offset, num_io_configs, offset;
+	size_t                max_len;
 	int                   rc = 0;
 	uintptr_t             buf_addr;
 	size_t                buf_size;
@@ -581,14 +583,32 @@ static int cam_ois_get_data(struct cam_ois_ctrl_t *o_ctrl,
 				o_ctrl->ois_data.data[0], o_ctrl->ois_data.data_timestamp, boottime64, t_now);
 	}
 
+	/*
+	 * The packet is in a buffer that user space shares: read the
+	 * offset and the number of the io configs once, and check them
+	 * against remain_len, the length of that buffer from the packet
+	 * on, which the caller has checked to be more than
+	 * sizeof(struct cam_packet).
+	 */
+	io_cfg_offset = READ_ONCE(csl_packet->io_configs_offset);
+	num_io_configs = READ_ONCE(csl_packet->num_io_configs);
+	max_len = remain_len - offsetof(struct cam_packet, payload);
+	if ((io_cfg_offset > max_len) ||
+		(num_io_configs > (max_len - io_cfg_offset) /
+		sizeof(struct cam_buf_io_cfg))) {
+		CAM_ERR(CAM_OIS,
+			"io configs past the packet: offset %u num %u len %zu",
+			io_cfg_offset, num_io_configs, remain_len);
+		return -EINVAL;
+	}
+
 	io_cfg = (struct cam_buf_io_cfg *) ((uint8_t *)
-			&csl_packet->payload +
-			csl_packet->io_configs_offset);
+			&csl_packet->payload + io_cfg_offset);
 
 	CAM_DBG(CAM_OIS, "number of IO configs: %d:",
-			csl_packet->num_io_configs);
+			num_io_configs);
 
-	for (i = 0; i < csl_packet->num_io_configs; i++) {
+	for (i = 0; i < num_io_configs; i++, io_cfg++) {
 		CAM_DBG(CAM_OIS, "Direction: %d:", io_cfg->direction);
 		if (io_cfg->direction == CAM_BUF_OUTPUT) {
 			rc = cam_mem_get_cpu_buf(io_cfg->mem_handle[0],
@@ -609,7 +629,6 @@ static int cam_ois_get_data(struct cam_ois_ctrl_t *o_ctrl,
 				rc = -EINVAL;
 				goto rel_cmd_buf;
 			}
-			read_buffer += io_cfg->offsets[0];
 
 			if (buf_size != sizeof(struct ois_data_eis_t)) {
 				CAM_ERR(CAM_OIS,
@@ -617,6 +636,17 @@ static int cam_ois_get_data(struct cam_ois_ctrl_t *o_ctrl,
 				rc = -EINVAL;
 				goto rel_cmd_buf;
 			}
+
+			offset = READ_ONCE(io_cfg->offsets[0]);
+			if ((offset > buf_size) || (buf_size - offset <
+				sizeof(struct ois_data_eis_t))) {
+				CAM_ERR(CAM_OIS,
+					"OIS data past the buffer: offset %u buf_size %zu",
+					offset, buf_size);
+				rc = -EINVAL;
+				goto rel_cmd_buf;
+			}
+			read_buffer += offset;
 
 			CAM_DBG(CAM_OIS, "copy the data, len:%d",
 					num_data);
@@ -930,7 +960,7 @@ static int cam_ois_pkt_parse(struct cam_ois_ctrl_t *o_ctrl, void *arg)
 					o_ctrl->cam_ois_state);
 			goto rel_pkt;
 		}
-		rc = cam_ois_get_data(o_ctrl, csl_packet);
+		rc = cam_ois_get_data(o_ctrl, csl_packet, remain_len);
 		if (rc < 0) {
 			CAM_ERR(CAM_OIS,
 					"Fail ois_get_data: rc: %d", rc);
