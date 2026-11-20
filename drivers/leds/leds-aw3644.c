@@ -70,6 +70,8 @@
 #define NSECS_PER_USEC			1000UL
 
 #define AW3644_MAX_BRIGHTNESS_VALUE	0x7F
+/* IR mode programs the flash current: FLOOD_IR_IOC_WRITE caps it here */
+#define AW3644_IR_MAX_BRIGHTNESS	0x3F
 
 /* REG_BOOST_CONF */
 #define PASS_MODE_SHIFT			(2)
@@ -375,6 +377,13 @@ static int aw3644_ir_brightness_set(struct led_classdev *cdev,
 	    container_of(cdev, struct aw3644_chip_data, cdev_ir);
 	int ret;
 
+	if (brightness > AW3644_IR_MAX_BRIGHTNESS) {
+		dev_warn(chip->dev, "ir brightness %u is above 0x%x, set to 0x%x\n",
+			 (unsigned int)brightness, AW3644_IR_MAX_BRIGHTNESS,
+			 AW3644_IR_MAX_BRIGHTNESS);
+		brightness = AW3644_IR_MAX_BRIGHTNESS;
+	}
+
 	mutex_lock(&chip->lock);
 	chip->br_ir = brightness;
 	ret = aw3644_control(chip, chip->br_ir, MODES_IR);
@@ -586,9 +595,9 @@ static int aw3644_ir_set_data(struct aw3644_chip_data *chip, aw3644_data params)
 
 	if (SET_BRIGHTNESS_EVENT == params.event) {
 		brightness = (uint8_t)params.data;
-		if (brightness > 0x3F) {
+		if (brightness > AW3644_IR_MAX_BRIGHTNESS) {
 			dev_err(chip->dev, "brightness %d is higher then the max value 0x3F, set to 0x3F\n", brightness);
-			brightness = 0x3F;
+			brightness = AW3644_IR_MAX_BRIGHTNESS;
 		}
 		ret = aw3644_control(chip, brightness, MODES_IR);
 		if (ret < 0)
