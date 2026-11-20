@@ -28,6 +28,16 @@
 static struct cam_req_mgr_util_hdl_tbl *hdl_tbl;
 static DEFINE_SPINLOCK(hdl_tbl_lock);
 
+/*
+ * Bytes of the bitmap of free rows of hdl[]. It needs a bit for each of
+ * its CAM_REQ_MGR_MAX_HANDLES rows: cam_get_free_handle_index() takes
+ * the index that find_first_zero_bit() gives if it is below
+ * CAM_REQ_MGR_MAX_HANDLES, and cam_req_mgr_util_free_hdls() zeroes
+ * CAM_REQ_MGR_MAX_HANDLES bits.
+ */
+#define CAM_REQ_MGR_HDL_BITMAP_SIZE \
+	(BITS_TO_LONGS(CAM_REQ_MGR_MAX_HANDLES) * sizeof(long))
+
 int cam_req_mgr_util_init(void)
 {
 	int rc = 0;
@@ -46,7 +56,14 @@ int cam_req_mgr_util_init(void)
 		goto hdl_tbl_alloc_failed;
 	}
 
-	bitmap_size = BITS_TO_LONGS(CAM_REQ_MGR_MAX_HANDLES) * sizeof(long);
+	/*
+	 * BUILD_BUG_ON_ZERO() stops the build of this file if the bitmap
+	 * gets fewer than CAM_REQ_MGR_MAX_HANDLES bits; with clang,
+	 * BUILD_BUG_ON() would only fail when vmlinux is linked.
+	 */
+	(void)BUILD_BUG_ON_ZERO(CAM_REQ_MGR_HDL_BITMAP_SIZE * BITS_PER_BYTE <
+		CAM_REQ_MGR_MAX_HANDLES);
+	bitmap_size = CAM_REQ_MGR_HDL_BITMAP_SIZE;
 	hdl_tbl_local->bitmap = kzalloc(bitmap_size, GFP_KERNEL);
 	if (!hdl_tbl_local->bitmap) {
 		rc = -ENOMEM;
