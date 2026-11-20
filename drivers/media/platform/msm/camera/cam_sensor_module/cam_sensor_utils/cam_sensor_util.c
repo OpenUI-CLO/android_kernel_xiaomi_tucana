@@ -367,7 +367,7 @@ int cam_sensor_i2c_command_parser(
 				goto rel_buf;
 			}
 			cmm_hdr = (struct common_header *)cmd_buf;
-			generic_op_code = cmm_hdr->third_byte;
+			generic_op_code = READ_ONCE(cmm_hdr->third_byte);
 			switch (cmm_hdr->cmd_type) {
 			case CAMERA_SENSOR_CMD_TYPE_I2C_RNDM_WR: {
 				uint32_t cmd_length_in_bytes   = 0;
@@ -458,8 +458,18 @@ int cam_sensor_i2c_command_parser(
 				break;
 			}
 			case CAMERA_SENSOR_CMD_TYPE_WAIT: {
-				if ((remain_len - byte_cnt) <
-				sizeof(struct cam_cmd_unconditional_wait)) {
+				/*
+				 * A conditional wait is 20 bytes long, and
+				 * cam_sensor_handle_poll() reads it up to
+				 * reg_data: check the size of the wait that
+				 * generic_op_code selects.
+				 */
+				size_t wait_size = (generic_op_code ==
+					CAMERA_SENSOR_WAIT_OP_COND) ?
+				sizeof(struct cam_cmd_conditional_wait) :
+				sizeof(struct cam_cmd_unconditional_wait);
+
+				if ((remain_len - byte_cnt) < wait_size) {
 					CAM_ERR(CAM_SENSOR,
 						"Not enough buffer space");
 					rc = -EINVAL;
