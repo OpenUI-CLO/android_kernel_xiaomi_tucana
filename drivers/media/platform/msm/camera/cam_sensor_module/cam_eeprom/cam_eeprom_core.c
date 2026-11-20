@@ -755,28 +755,48 @@ rel_cmd_buf:
  *                                        copy read data to share with userspace
  * @e_ctrl:     ctrl structure
  * @csl_packet: csl packet received
+ * @pkt_remain_len: length of the buffer of the packet from csl_packet on
  *
  * Returns success or failure
  */
 static int32_t cam_eeprom_get_cal_data(struct cam_eeprom_ctrl_t *e_ctrl,
-	struct cam_packet *csl_packet)
+	struct cam_packet *csl_packet, size_t pkt_remain_len)
 {
 	struct cam_buf_io_cfg *io_cfg;
 	uint32_t              i = 0;
+	uint32_t              io_cfg_offset, num_io_configs, offset;
+	size_t                max_len;
 	int                   rc = 0;
 	uintptr_t              buf_addr;
 	size_t                buf_size;
 	uint8_t               *read_buffer;
 	size_t                remain_len = 0;
 
+	/*
+	 * The packet is in a buffer that user space shares: read the
+	 * offset and the number of the io configs once, and check them
+	 * against pkt_remain_len, which the caller has checked to be more
+	 * than sizeof(struct cam_packet).
+	 */
+	io_cfg_offset = READ_ONCE(csl_packet->io_configs_offset);
+	num_io_configs = READ_ONCE(csl_packet->num_io_configs);
+	max_len = pkt_remain_len - offsetof(struct cam_packet, payload);
+	if ((io_cfg_offset > max_len) ||
+		(num_io_configs > (max_len - io_cfg_offset) /
+		sizeof(struct cam_buf_io_cfg))) {
+		CAM_ERR(CAM_EEPROM,
+			"io configs past the packet: offset %u num %u len %zu",
+			io_cfg_offset, num_io_configs, pkt_remain_len);
+		return -EINVAL;
+	}
+
 	io_cfg = (struct cam_buf_io_cfg *) ((uint8_t *)
-		&csl_packet->payload +
-		csl_packet->io_configs_offset);
+		&csl_packet->payload + io_cfg_offset);
 
 	CAM_DBG(CAM_EEPROM, "number of IO configs: %d:",
-		csl_packet->num_io_configs);
+		num_io_configs);
 
-	for (i = 0; i < csl_packet->num_io_configs; i++) {
+	for (i = 0; i < num_io_configs; i++, io_cfg++) {
 		CAM_DBG(CAM_EEPROM, "Direction: %d:", io_cfg->direction);
 		if (io_cfg->direction == CAM_BUF_OUTPUT) {
 			rc = cam_mem_get_cpu_buf(io_cfg->mem_handle[0],
@@ -786,13 +806,14 @@ static int32_t cam_eeprom_get_cal_data(struct cam_eeprom_ctrl_t *e_ctrl,
 					rc);
 				return rc;
 			}
-			if (buf_size <= io_cfg->offsets[0]) {
+			offset = READ_ONCE(io_cfg->offsets[0]);
+			if (buf_size <= offset) {
 				CAM_ERR(CAM_EEPROM, "Not enough buffer");
 				rc = -EINVAL;
 				goto rel_cmd_buf;
 			}
 
-			remain_len = buf_size - io_cfg->offsets[0];
+			remain_len = buf_size - offset;
 			CAM_DBG(CAM_EEPROM, "buf_addr : %pK, buf_size : %zu\n",
 				(void *)buf_addr, buf_size);
 
@@ -803,7 +824,7 @@ static int32_t cam_eeprom_get_cal_data(struct cam_eeprom_ctrl_t *e_ctrl,
 				rc = -EINVAL;
 				goto rel_cmd_buf;
 			}
-			read_buffer += io_cfg->offsets[0];
+			read_buffer += offset;
 
 			if (remain_len < e_ctrl->cal_data.num_data) {
 				CAM_ERR(CAM_EEPROM,
@@ -900,7 +921,8 @@ static int32_t cam_eeprom_pkt_parse(struct cam_eeprom_ctrl_t *e_ctrl, void *arg)
 				CAM_ERR(CAM_EEPROM, "Failed: rc : %d", rc);
 				goto release_buf;
 			}
-			rc = cam_eeprom_get_cal_data(e_ctrl, csl_packet);
+			rc = cam_eeprom_get_cal_data(e_ctrl, csl_packet,
+				remain_len);
 			vfree(e_ctrl->cal_data.mapdata);
 			vfree(e_ctrl->cal_data.map);
 			e_ctrl->cal_data.num_data = 0;
@@ -945,7 +967,7 @@ static int32_t cam_eeprom_pkt_parse(struct cam_eeprom_ctrl_t *e_ctrl, void *arg)
 			goto power_down;
 		}
 
-		rc = cam_eeprom_get_cal_data(e_ctrl, csl_packet);
+		rc = cam_eeprom_get_cal_data(e_ctrl, csl_packet, remain_len);
 		rc = cam_eeprom_power_down(e_ctrl);
 		e_ctrl->cam_eeprom_state = CAM_EEPROM_ACQUIRE;
 		vfree(e_ctrl->cal_data.mapdata);
