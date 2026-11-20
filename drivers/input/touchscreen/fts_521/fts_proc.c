@@ -377,7 +377,10 @@ static ssize_t __fts_driver_test_write(struct file *file, const char __user *buf
 			 "%s Message received: size = %d, counter_id = %d, action = %04X \n",
 			 tag, mess.msg_size, mess.counter, mess.action);
 		size = MESSAGE_MIN_HEADER_SIZE + 2;
-		if (count < mess.msg_size || p[count - 2] != MESSAGE_END_BYTE) {
+		/* [openui] msg_size - 8 bytes are copied to cmd[1] below */
+		if (count < mess.msg_size ||
+		    mess.msg_size < MESSAGE_MIN_HEADER_SIZE ||
+		    p[count - 2] != MESSAGE_END_BYTE) {
 			logError(1,
 				 "%s number of byte received or end byte wrong! msg_size = %d != %d, last_byte = %02X != %02X ... ERROR %08X\n",
 				 tag, mess.msg_size, count, p[count - 1],
