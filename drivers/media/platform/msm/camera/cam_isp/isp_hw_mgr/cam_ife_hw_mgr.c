@@ -3816,13 +3816,23 @@ static int cam_isp_packet_generic_blob_handler(void *user_data,
 	case CAM_ISP_GENERIC_BLOB_TYPE_BW_CONFIG: {
 		struct cam_isp_bw_config    *bw_config;
 		struct cam_isp_prepare_hw_update_data   *prepare_hw_data;
+		struct cam_isp_bw_config_internal        bw_config_copy;
 
 		if (blob_size < sizeof(struct cam_isp_bw_config)) {
 			CAM_ERR(CAM_ISP, "Invalid blob size %u", blob_size);
 			return -EINVAL;
 		}
 
-		bw_config = (struct cam_isp_bw_config *)blob_data;
+		/*
+		 * User space shares the buffer of the blob and can change it
+		 * while it is read: check and use a copy of the blob, of no
+		 * more than blob_size bytes, so that usage_type and num_rdi
+		 * are read once.
+		 */
+		memset(&bw_config_copy, 0, sizeof(bw_config_copy));
+		memcpy(&bw_config_copy, blob_data,
+			min_t(size_t, blob_size, sizeof(bw_config_copy)));
+		bw_config = (struct cam_isp_bw_config *)&bw_config_copy;
 
 		if (bw_config->num_rdi > CAM_IFE_RDI_NUM_MAX) {
 			CAM_ERR(CAM_ISP, "Invalid num_rdi %u in bw config",
