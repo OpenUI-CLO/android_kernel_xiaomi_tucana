@@ -765,7 +765,9 @@ reserve_iova(struct iova_domain *iovad,
 	 * or need to insert remaining non overlap addr range
 	 */
 	iova = __insert_new_range(iovad, pfn_lo, pfn_hi);
-	rdxtree_update_gap(iovad, rb_prev(&iova->node), rb_next(&iova->node), &iova->node);
+	if (iova)
+		rdxtree_update_gap(iovad, rb_prev(&iova->node),
+				   rb_next(&iova->node), &iova->node);
 finish:
 
 	spin_unlock_irqrestore(&iovad->iova_rbtree_lock, flags);
