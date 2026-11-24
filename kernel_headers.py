@@ -339,7 +339,7 @@ def run_headers_install(verbose, gen_dir, headers_install, prefix, h):
   (out_h_dirname, out_h_basename) = os.path.split(out_h)
   h_dirname = os.path.dirname(h)
 
-  cmd = [headers_install, out_h_dirname, h_dirname, out_h_basename]
+  cmd = ['/bin/sh', headers_install, out_h_dirname, h_dirname, out_h_basename]
 
   if verbose:
     print('run_headers_install: cmd is %s' % cmd)
@@ -646,7 +646,7 @@ def gen_blueprints(
 
     f.write('genrule {\n')
     f.write('    name: "qti_generate_kernel_headers_%s",\n' % header_arch)
-    f.write('    tools: ["%s"],\n' % headers_install_sh)
+    f.write('    tools: ["%s", "unifdef"],\n' % headers_install_sh)
     f.write('    tool_files: [\n')
     f.write('        "%s",\n' % kernel_headers_py)
 
@@ -687,7 +687,7 @@ def gen_blueprints(
 
 def parse_bp_for_headers(file_name, headers):
   parsing_headers = False
-  pattern = re.compile("gen_headers_out_[a-zA-Z0-9]+\s*=\s*\[\s*")
+  pattern = re.compile(r"gen_headers_out_[a-zA-Z0-9]+\s*=\s*\[\s*")
   with open(file_name, 'r') as f:
     for line in f:
       line = line.strip()

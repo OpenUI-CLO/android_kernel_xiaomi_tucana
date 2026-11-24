@@ -996,7 +996,7 @@ genrule {
 
 genrule {
     name: "qti_generate_kernel_headers_arm",
-    tools: ["headers_install.sh"],
+    tools: ["headers_install.sh", "unifdef"],
     tool_files: [
         "kernel_headers.py",
         "arch/arm/tools/syscallhdr.sh",
