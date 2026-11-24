@@ -8,6 +8,7 @@ gen_headers_srcs_arm = [
     "arch/arm/tools/syscall.tbl",
     "include/uapi/**/*.h",
     "arch/arm/include/uapi/**/*.h",
+    "drivers/staging/android/uapi/*.h",
 ]
 
 gen_headers_exclude_srcs_arm = [

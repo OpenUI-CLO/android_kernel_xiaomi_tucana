@@ -7,6 +7,7 @@ gen_headers_srcs_arm64 = [
     "Makefile",
     "include/uapi/**/*.h",
     "arch/arm64/include/uapi/**/*.h",
+    "drivers/staging/android/uapi/*.h",
 ]
 
 gen_headers_exclude_srcs_arm64 = [

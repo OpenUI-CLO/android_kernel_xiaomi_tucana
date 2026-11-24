@@ -568,6 +568,9 @@ def gen_blueprints(
 
     f.write('    "%s",\n' % generic_src)
     f.write('    "%s",\n' % arch_src)
+    # include/uapi/linux/ion.h and msm_ion.h are symlinks to these: the
+    # sandbox needs their targets too.
+    f.write('    "drivers/staging/android/uapi/*.h",\n')
     f.write(']\n')
     f.write('\n')
 
