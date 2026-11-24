@@ -733,32 +733,42 @@ def headers_diff(old_file, new_file):
 
   return diff_detected
 
-def forward_arch_headers(verbose, gen_dir):
-  """Turn asm/ and asm-generic/ into forwarders to the C library's headers.
+# The headers of the signal family: see forward_signal_headers.
+SIGNAL_HEADERS = (
+    'asm/signal.h',
+    'asm/siginfo.h',
+    'asm-generic/signal.h',
+    'asm-generic/signal-defs.h',
+    'asm-generic/siginfo.h',
+)
 
-  This directory goes with -I ahead of bionic's own kernel headers. Bionic
+
+def forward_signal_headers(verbose, gen_dir):
+  """Turn the signal headers into forwarders to the C library's own.
+
+  This directory goes with -I ahead of bionic's kernel headers. Bionic
   defines struct sigaction itself and renames the kernel's one in its copy of
-  asm-generic/signal.h, so the raw header clashes with <signal.h>; and for a
-  given architecture the headers bionic was built against are the ones that
-  match its ABI. The files stay, because the genrule declares them as
-  outputs, but each one only includes the next header of the same name.
+  asm-generic/signal.h, so the raw header clashes with <signal.h>. The files
+  stay, because the genrule declares them as outputs, but each one only
+  includes the next header of the same name. The whole family is forwarded
+  together: bionic's signal.h expects its own signal-defs.h.
+
+  The rest of asm/ and asm-generic/ stays as generated: linux/mman.h and
+  the like need the asm-generic headers of their own kernel version.
 
   Args:
     verbose: Set True to print progress messages.
     gen_dir: Where the generated files are.
   """
 
-  for sub in ('asm', 'asm-generic'):
-    for root, _, files in os.walk(os.path.join(gen_dir, sub)):
-      for name in files:
-        if not name.endswith('.h'):
-          continue
-        h = os.path.join(root, name)
-        rel = os.path.relpath(h, gen_dir)
-        if verbose:
-          print('forward_arch_headers: %s' % rel)
-        with open(h, 'w') as f:
-          f.write('#include_next <%s>\n' % rel)
+  for rel in SIGNAL_HEADERS:
+    h = os.path.join(gen_dir, rel)
+    if not os.path.exists(h):
+      continue
+    if verbose:
+      print('forward_signal_headers: %s' % rel)
+    with open(h, 'w') as f:
+      f.write('#include_next <%s>\n' % rel)
 
 
 def gen_headers(
@@ -823,7 +833,7 @@ def gen_headers(
         arch_uapi_include_prefix, h):
       error_count += 1
 
-  forward_arch_headers(verbose, gen_dir)
+  forward_signal_headers(verbose, gen_dir)
 
   return error_count
 
