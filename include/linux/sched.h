@@ -332,6 +332,10 @@ struct vtime {
 	u64			gtime;
 };
 
+struct sched_param {
+	int sched_priority;
+};
+
 struct sched_info {
 #ifdef CONFIG_SCHED_INFO
 	/* Cumulative counters: */
