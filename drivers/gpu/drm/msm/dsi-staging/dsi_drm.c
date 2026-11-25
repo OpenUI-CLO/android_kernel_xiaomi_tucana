@@ -217,6 +217,24 @@ static int dsi_bridge_attach(struct drm_bridge *bridge)
 
 }
 
+/*
+ * [openui] CLO clears esd_recovery_pending only when the CRTC goes through
+ * an active change, so that a seamless mode set does not drop a pending ESD
+ * recovery. Xiaomi also calls pre_enable outside an atomic commit, from
+ * dsi_bridge_interface_enable() (fingerprint unblank), where the encoder may
+ * have no CRTC state to look at. That path powers the panel on, so clear
+ * the flag there, as phoenix-r-oss does.
+ */
+static bool dsi_bridge_crtc_active_changed(struct drm_bridge *bridge)
+{
+	struct drm_crtc *crtc = bridge->encoder ? bridge->encoder->crtc : NULL;
+
+	if (!crtc || !crtc->state)
+		return true;
+
+	return crtc->state->active_changed;
+}
+
 static void dsi_bridge_pre_enable(struct drm_bridge *bridge)
 {
 	int rc = 0;
@@ -252,7 +270,8 @@ static void dsi_bridge_pre_enable(struct drm_bridge *bridge)
 		return;
 	}
 
-	atomic_set(&c_bridge->display->panel->esd_recovery_pending, 0);
+	if (dsi_bridge_crtc_active_changed(bridge))
+		atomic_set(&c_bridge->display->panel->esd_recovery_pending, 0);
 
 	if (c_bridge->display->is_prim_display && atomic_read(&prim_panel_is_on)) {
 		cancel_delayed_work_sync(&prim_panel_work);
@@ -269,7 +288,8 @@ static void dsi_bridge_pre_enable(struct drm_bridge *bridge)
 
 	drm_notifier_call_chain(DRM_EARLY_EVENT_BLANK, &g_notify_data);
 
-	atomic_set(&c_bridge->display->panel->esd_recovery_pending, 0);
+	if (dsi_bridge_crtc_active_changed(bridge))
+		atomic_set(&c_bridge->display->panel->esd_recovery_pending, 0);
 
 	if (c_bridge->dsi_mode.dsi_mode_flags &
 		(DSI_MODE_FLAG_SEAMLESS | DSI_MODE_FLAG_VRR |
