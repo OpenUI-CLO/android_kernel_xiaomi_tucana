@@ -1,4 +1,8 @@
 # auto-detect subdirs
+# [openui] sm6150 (tucana) and sdmmagpie are left out until tucana's own
+# audio is integrated: without their configuration nothing below is
+# built for them. Their configuration (config/sm6150auto.conf) builds
+# modules (=m), as in CLO.
 ifneq ($(CONFIG_ARCH_ATOLL), y)
 ifeq ($(CONFIG_ARCH_SDM845), y)
 include $(srctree)/techpack/audio/config/sdm845auto.conf
@@ -16,14 +20,14 @@ ifeq ($(CONFIG_ARCH_SDXPOORWILLS), y)
 include $(srctree)/techpack/audio/config/sdxpoorwillsauto.conf
 export $(shell sed 's/=.*//' $(srctree)/techpack/audio/config/sdxpoorwillsauto.conf)
 endif
-ifeq ($(CONFIG_ARCH_SM6150), y)
-include $(srctree)/techpack/audio/config/sm6150auto.conf
-export $(shell sed 's/=.*//' $(srctree)/techpack/audio/config/sm6150auto.conf)
-endif
-ifeq ($(CONFIG_ARCH_SDMMAGPIE), y)
-include $(srctree)/techpack/audio/config/sm6150auto.conf
-export $(shell sed 's/=.*//' $(srctree)/techpack/audio/config/sm6150auto.conf)
-endif
+#ifeq ($(CONFIG_ARCH_SM6150), y)
+#include $(srctree)/techpack/audio/config/sm6150auto.conf
+#export $(shell sed 's/=.*//' $(srctree)/techpack/audio/config/sm6150auto.conf)
+#endif
+#ifeq ($(CONFIG_ARCH_SDMMAGPIE), y)
+#include $(srctree)/techpack/audio/config/sm6150auto.conf
+#export $(shell sed 's/=.*//' $(srctree)/techpack/audio/config/sm6150auto.conf)
+#endif
 ifeq ($(CONFIG_ARCH_SM8150), y)
 include $(srctree)/techpack/audio/config/sm8150auto.conf
 export $(shell sed 's/=.*//' $(srctree)/techpack/audio/config/sm8150auto.conf)
@@ -63,14 +67,14 @@ ifeq ($(CONFIG_ARCH_SDXPOORWILLS), y)
 LINUXINCLUDE    += \
                 -include $(srctree)/techpack/audio/config/sdxpoorwillsautoconf.h
 endif
-ifeq ($(CONFIG_ARCH_SM6150), y)
-LINUXINCLUDE    += \
-                -include $(srctree)/techpack/audio/config/sm6150autoconf.h
-endif
-ifeq ($(CONFIG_ARCH_SDMMAGPIE), y)
-LINUXINCLUDE    += \
-                -include $(srctree)/techpack/audio/config/sm6150autoconf.h
-endif
+#ifeq ($(CONFIG_ARCH_SM6150), y)
+#LINUXINCLUDE    += \
+#                -include $(srctree)/techpack/audio/config/sm6150autoconf.h
+#endif
+#ifeq ($(CONFIG_ARCH_SDMMAGPIE), y)
+#LINUXINCLUDE    += \
+#                -include $(srctree)/techpack/audio/config/sm6150autoconf.h
+#endif
 ifeq ($(CONFIG_ARCH_SM8150), y)
 LINUXINCLUDE    += \
                 -include $(srctree)/techpack/audio/config/sm8150autoconf.h
