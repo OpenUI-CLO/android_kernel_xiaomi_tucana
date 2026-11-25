@@ -3152,8 +3152,13 @@ static int dsi_panel_parse_dsc_params(struct dsi_display_mode *mode,
 
 	rc = utils->read_u32(utils->data, "qcom,mdss-pps-delay-ms", &data);
 	if (rc) {
-		pr_debug("pps-delay-ms not specified, defaulting to 0\n");
-		priv_info->dsc.pps_delay_ms = 0;
+		/*
+		 * [openui] Keep the 10 ms that the PPS command always waited
+		 * before this property existed. Without this, data would still
+		 * hold the bits per component read above.
+		 */
+		pr_debug("pps-delay-ms not specified, defaulting to 10\n");
+		data = 10;
 	}
 	priv_info->dsc.pps_delay_ms = data;
 
