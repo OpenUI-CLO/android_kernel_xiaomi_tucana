@@ -2884,9 +2884,15 @@ int smblib_set_prop_battery_slowly_charging(struct smb_charger *chg,
 int smblib_get_prop_battery_bq_input_suspend(struct smb_charger *chg,
 					union power_supply_propval *val)
 {
-	/* [openui] D47 (a): no charge pump while the battery is missing */
+	/*
+	 * [openui] D47 (a): no charge pump while the battery is missing.
+	 * Nor while battery/charging_enabled is 0: its USER_VOTER vote on
+	 * CHG_DISABLE stops only this charger, and the pump would go on.
+	 */
 	val->intval = chg->bq_input_suspend ||
-			READ_ONCE(chg->batt_missing_block);
+			READ_ONCE(chg->batt_missing_block) ||
+			is_client_vote_enabled(chg->chg_disable_votable,
+					       USER_VOTER);
 	return 0;
 }
 
