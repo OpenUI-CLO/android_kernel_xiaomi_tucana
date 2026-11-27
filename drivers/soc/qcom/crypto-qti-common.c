@@ -461,6 +461,10 @@ int crypto_qti_derive_raw_secret(const u8 *wrapped_key,
 		return err;
 	}
 
+	/* Diagnosis (OpenUI): which path derives the secret. Sizes only. */
+	pr_info_once("%s: wrapped_key_size %u (>64: TZ; 33-64: no TZ)\n",
+		     __func__, wrapped_key_size);
+
 	if (wrapped_key_size > 64)
 		err = crypto_qti_tz_raw_secret(wrapped_key, wrapped_key_size,
 				secret, secret_size);

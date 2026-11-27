@@ -250,7 +250,9 @@ static int ufshcd_hba_init_crypto_qti_spec(struct ufs_hba *hba,
 	}
 	keyslot_manager_set_max_dun_bytes(hba->ksm, sizeof(u64));
 
-	pr_debug("%s: keyslot manager created\n", __func__);
+	pr_info("%s: keyslot manager created, %d keyslots, AES-256-XTS dus mask 0x%x\n",
+		__func__, ufshcd_num_keyslots(hba),
+		crypto_modes_supported[BLK_ENCRYPTION_MODE_AES_256_XTS]);
 
 	return 0;
 
