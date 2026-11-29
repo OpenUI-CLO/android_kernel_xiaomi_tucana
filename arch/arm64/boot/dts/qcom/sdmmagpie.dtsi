@@ -3320,6 +3320,20 @@
 #include "sdmmagpie-usb.dtsi"
 #include "sdmmagpie-thermal.dtsi"
 
+/*
+ * [openui] Turn the soc thermal zone (bcl_soc, battery percentage) on at
+ * boot. pm6150.dtsi, from CLO, leaves it disabled for thermal-engine to
+ * enable from userspace, and we do not ship thermal-engine. Once on, at
+ * 10 % or less the cooling maps of the overlay (soc_cpu6/7) cap CPU6 and
+ * CPU7, and the cap goes away above 10 %. An overlay cannot delete a
+ * property, so this has to be in the base dtb, after pm6150.dtsi.
+ */
+&thermal_zones {
+	soc {
+		/delete-property/ disable-thermal-zone;
+	};
+};
+
 &qupv3_se9_i2c {
 	status = "disabled";
 	fsa4480: fsa4480@43 {
