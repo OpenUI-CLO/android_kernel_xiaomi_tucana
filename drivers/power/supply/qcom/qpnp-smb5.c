@@ -1775,6 +1775,18 @@ static int smb5_usb_main_get_prop(struct power_supply *psy,
 	return rc;
 }
 
+/*
+ * [openui] D36: main/force_main_fcc, force_main_icl and main_fcc_max go
+ * past the charge current votes, and nothing in the kernel writes them.
+ * Say who does (hvdcp_opti runs as root and may write them often).
+ */
+static void smb5_log_main_write(struct smb_charger *chg, const char *prop,
+				int val)
+{
+	pr_warn_ratelimited("%s: main/%s=%d by %s[%d]\n", chg->name, prop, val,
+			current->comm, task_pid_nr(current));
+}
+
 static int smb5_usb_main_set_prop(struct power_supply *psy,
 		enum power_supply_property psp,
 		const union power_supply_propval *val)
@@ -1784,7 +1796,7 @@ static int smb5_usb_main_set_prop(struct power_supply *psy,
 	union power_supply_propval pval = {0, };
 	enum power_supply_type real_chg_type = chg->real_charger_type;
 	int parallel_output_mode = 0;
-	int rc = 0, offset_ua = 0;
+	int rc = 0, offset_ua = 0, force_fcc;
 
 	switch (psp) {
 	case POWER_SUPPLY_PROP_VOLTAGE_MAX:
@@ -1857,19 +1869,40 @@ static int smb5_usb_main_set_prop(struct power_supply *psy,
 		rc = smblib_toggle_smb_en(chg, val->intval);
 		break;
 	case POWER_SUPPLY_PROP_MAIN_FCC_MAX:
-		chg->main_fcc_max = val->intval;
+		/*
+		 * [openui] D36: only userspace writes main_fcc_max, and it
+		 * may lower the 3 A limit of the PM6150, never raise it.
+		 */
+		smb5_log_main_write(chg, "main_fcc_max", val->intval);
+		if (chg->chg_param.smb_version == PM6150_SUBTYPE)
+			chg->main_fcc_max = min(val->intval, PM6150_MAX_FCC_UA);
+		else
+			chg->main_fcc_max = val->intval;
 		rerun_election(chg->fcc_votable);
 		break;
 	case POWER_SUPPLY_PROP_FORCE_MAIN_FCC:
+		/*
+		 * [openui] D36: the override goes past every FCC vote,
+		 * BATT_VERIFY_VOTER included. While that vote holds an
+		 * unverified pack, keep the forced value within it.
+		 */
+		smb5_log_main_write(chg, "force_main_fcc", val->intval);
+		force_fcc = val->intval;
+		if (force_fcc >= 0 && !chg->batt_verified &&
+				!chg->unverified_fcc_lifted &&
+				chg->batt_unverify_fcc_ua > 0)
+			force_fcc = min(force_fcc, chg->batt_unverify_fcc_ua);
 		vote_override(chg->fcc_main_votable, CC_MODE_VOTER,
-				(val->intval < 0) ? false : true, val->intval);
-		if (val->intval >= 0)
-			chg->chg_param.forced_main_fcc = val->intval;
+				(force_fcc < 0) ? false : true, force_fcc);
+		if (force_fcc >= 0)
+			chg->chg_param.forced_main_fcc = force_fcc;
 
 		/* Main FCC updated re-calculate FCC */
 		rerun_election(chg->fcc_votable);
 		break;
 	case POWER_SUPPLY_PROP_FORCE_MAIN_ICL:
+		/* [openui] D36: logged only, for now */
+		smb5_log_main_write(chg, "force_main_icl", val->intval);
 		vote_override(chg->usb_icl_votable, CC_MODE_VOTER,
 				(val->intval < 0) ? false : true, val->intval);
 		/* Main ICL updated re-calculate ILIM */
