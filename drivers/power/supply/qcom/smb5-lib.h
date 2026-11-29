@@ -213,6 +213,19 @@ enum print_reason {
 #define NON_FFC_VFLOAT_VOTER			"NON_FFC_VFLOAT_VOTER"
 #define NON_FFC_VFLOAT_UV			4400000
 
+/*
+ * [openui] Float voltage cap for a pack the DS28E16 did not authenticate,
+ * voted by BATT_VERIFY_VOTER together with mi,fcc-batt-unverify-ua and
+ * removed only once the pack is verified: the D11b switch
+ * (battery/unverified_full_current) does not lift it. 4.40 V is what such
+ * a pack already charges to today (NON_FFC_VFLOAT_VOTER), so behaviour
+ * and the battery over-voltage threshold (FV + 40 mV) stay the same; the
+ * vote makes sure it never goes up to 4.45 V even if fast full charge
+ * gets turned on. 4.38 V is left for when h3-adc.sh tells apart the
+ * offset seen between the float voltage loop and the QG's ADC in taper.
+ */
+#define UNVERIFIED_VFLOAT_UV			4400000
+
 #define CP_COOL_THRESHOLD		150
 #define CP_WARM_THRESHOLD		450
 #define SOFT_JEITA_HYSTERESIS		5

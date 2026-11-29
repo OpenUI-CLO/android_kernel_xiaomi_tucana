@@ -9712,8 +9712,10 @@ check_next:
  * into the range needs 0.5 degC more, as JEITA does. While the limit is
  * lifted, it is also checked every 5 s. Nothing else changes: fast full
  * charge still needs an authenticated pack (smblib_set_fastcharge_mode()),
- * and the float voltage, JEITA, step charging, the thermal limits and
- * the charge pump limits are left as they are.
+ * and JEITA, step charging, the thermal limits and the charge pump limits
+ * are left as they are. The same voter also caps the float voltage at
+ * UNVERIFIED_VFLOAT_UV while the pack is not verified; that cap is not
+ * lifted by the switch.
  */
 #define UNVERIFIED_FCC_TEMP_MIN		151	/* decidegC */
 #define UNVERIFIED_FCC_TEMP_MAX		480
@@ -9750,6 +9752,11 @@ static void smblib_batt_verify_update_work(struct work_struct *work)
 
 	if (chg->batt_unverify_fcc_ua <= 0 || !chg->fcc_votable)
 		return;
+
+	/* The float voltage cap does not depend on the D11b switch */
+	if (chg->fv_votable)
+		vote(chg->fv_votable, BATT_VERIFY_VOTER, !chg->batt_verified,
+			UNVERIFIED_VFLOAT_UV);
 
 	lift = !chg->batt_verified && chg->unverified_full_current &&
 		smblib_unverified_fcc_can_lift(chg);

@@ -3318,6 +3318,13 @@ static int smb5_init_hw(struct smb5 *chip)
 		chip->dt.batt_profile_fv_uv > 0, chip->dt.batt_profile_fv_uv);
 	vote(chg->fcc_votable, BATT_VERIFY_VOTER,
 		chip->dt.batt_unverify_fcc_ua > 0, chip->dt.batt_unverify_fcc_ua);
+	/*
+	 * [openui] Same condition as the FCC vote above, so that
+	 * smblib_batt_verify_update_work(), which returns early without it,
+	 * can always take this vote back.
+	 */
+	vote(chg->fv_votable, BATT_VERIFY_VOTER,
+		chip->dt.batt_unverify_fcc_ua > 0, UNVERIFIED_VFLOAT_UV);
 	vote(chg->fv_votable, BATT_PROFILE_VOTER,
 		chg->batt_profile_fv_uv > 0, chg->batt_profile_fv_uv);
 
