@@ -1349,7 +1349,7 @@ int group_send_sig_info(int sig, struct siginfo *info, struct task_struct *p,
 
 	if (!ret && sig) {
 		ret = do_send_sig_info(sig, info, p, true);
-		if (capable(CAP_KILL) && sig == SIGKILL)
+		if (sig == SIGKILL && ns_capable_noaudit(&init_user_ns, CAP_KILL))
 			add_to_oom_reaper(p);
 	}
 
