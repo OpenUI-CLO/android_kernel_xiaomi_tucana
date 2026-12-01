@@ -14,6 +14,7 @@
 #include <linux/mutex.h>
 #include <linux/notifier.h>
 #include <linux/slab.h>
+#include <linux/string.h>
 #include <soc/qcom/service-locator.h>
 #include <soc/qcom/service-notifier.h>
 #include "audio_pdr.h"
@@ -24,6 +25,9 @@ static struct pd_qmi_client_data audio_pdr_services[AUDIO_PDR_DOMAIN_MAX] = {
 		.service_name = "avs/audio"
 	}
 };
+
+/* The domain of avs/audio that hosts the audio PD, as in adsprpc.c */
+#define AUDIO_PDR_ADSP_DOMAIN_NAME "msm/adsp/audio_pd"
 
 struct srcu_notifier_head audio_pdr_cb_list;
 
@@ -40,8 +44,9 @@ static bool audio_pdr_state_known;
 static unsigned long audio_pdr_state = AUDIO_PDR_FRAMEWORK_DOWN;
 
 /*
- * Own copy of the first domain returned by the service locator, which frees
- * its list as soon as audio_pdr_locator_callback() returns. The lock is a
+ * Own copy of the domain returned by the service locator, which frees its
+ * list as soon as audio_pdr_locator_callback() returns: the entry named
+ * AUDIO_PDR_ADSP_DOMAIN_NAME, or the first one if none is. The lock is a
  * leaf: audio_pdr_service_register() is called by the clients from inside
  * their framework callback, that is, with audio_pdr_lock held.
  */
@@ -54,6 +59,8 @@ static int audio_pdr_locator_callback(struct notifier_block *this,
 {
 	struct pd_qmi_client_data *pd = data;
 	unsigned long pdr_state = AUDIO_PDR_FRAMEWORK_DOWN;
+	struct servreg_loc_entry_v01 *domain;
+	int i;
 
 	if (opcode == LOCATOR_DOWN) {
 		pr_debug("%s: Service %s is down!", __func__,
@@ -63,15 +70,24 @@ static int audio_pdr_locator_callback(struct notifier_block *this,
 	}
 
 	if (pd->total_domains > 0 && pd->domain_list) {
-		pr_debug("%s: Service %s, returned total domains %d, ",
-			__func__,
-			audio_pdr_services[AUDIO_PDR_DOMAIN_ADSP].service_name,
-			pd->total_domains);
+		domain = &pd->domain_list[0];
+		for (i = 0; i < pd->total_domains; i++) {
+			if (!strcmp(pd->domain_list[i].name,
+				    AUDIO_PDR_ADSP_DOMAIN_NAME)) {
+				domain = &pd->domain_list[i];
+				break;
+			}
+		}
 		mutex_lock(&audio_pdr_domain_lock);
-		audio_pdr_domains[AUDIO_PDR_DOMAIN_ADSP] = pd->domain_list[0];
+		audio_pdr_domains[AUDIO_PDR_DOMAIN_ADSP] = *domain;
 		audio_pdr_domain_valid[AUDIO_PDR_DOMAIN_ADSP] = true;
 		mutex_unlock(&audio_pdr_domain_lock);
 		pdr_state = AUDIO_PDR_FRAMEWORK_UP;
+		pr_info("%s: Service %s: state %lu, total domains %d, using %s, instance %u\n",
+			__func__,
+			audio_pdr_services[AUDIO_PDR_DOMAIN_ADSP].service_name,
+			pdr_state, pd->total_domains, domain->name,
+			domain->instance_id);
 	} else
 		pr_err("%s: Service %s returned invalid total domains %d",
 			__func__,
@@ -221,8 +237,12 @@ static int __init audio_pdr_late_init(void)
 	if (ret < 0) {
 		pr_err("%s get_service_location failed ret %d\n",
 			__func__, ret);
+		mutex_lock(&audio_pdr_lock);
+		audio_pdr_state = AUDIO_PDR_FRAMEWORK_DOWN;
+		audio_pdr_state_known = true;
 		srcu_notifier_call_chain(&audio_pdr_cb_list,
 					 AUDIO_PDR_FRAMEWORK_DOWN, NULL);
+		mutex_unlock(&audio_pdr_lock);
 	}
 
 	return ret;
