@@ -1,4 +1,8 @@
 # auto-detect subdirs
+# [openui] sm6150 and sdmmagpie (tucana) share config/sm6150auto.conf,
+# which builds everything as modules (=m), as in CLO. sdmsteppe defconfigs
+# set both ARCH_SM6150 and ARCH_SDMMAGPIE, so there is a single block for
+# the two: including the file twice would only repeat the same settings.
 ifneq ($(CONFIG_ARCH_ATOLL), y)
 ifeq ($(CONFIG_ARCH_SDM845), y)
 include $(srctree)/techpack/audio/config/sdm845auto.conf
@@ -16,11 +20,7 @@ ifeq ($(CONFIG_ARCH_SDXPOORWILLS), y)
 include $(srctree)/techpack/audio/config/sdxpoorwillsauto.conf
 export $(shell sed 's/=.*//' $(srctree)/techpack/audio/config/sdxpoorwillsauto.conf)
 endif
-ifeq ($(CONFIG_ARCH_SM6150), y)
-include $(srctree)/techpack/audio/config/sm6150auto.conf
-export $(shell sed 's/=.*//' $(srctree)/techpack/audio/config/sm6150auto.conf)
-endif
-ifeq ($(CONFIG_ARCH_SDMMAGPIE), y)
+ifneq ($(filter y,$(CONFIG_ARCH_SM6150) $(CONFIG_ARCH_SDMMAGPIE)),)
 include $(srctree)/techpack/audio/config/sm6150auto.conf
 export $(shell sed 's/=.*//' $(srctree)/techpack/audio/config/sm6150auto.conf)
 endif
@@ -63,11 +63,7 @@ ifeq ($(CONFIG_ARCH_SDXPOORWILLS), y)
 LINUXINCLUDE    += \
                 -include $(srctree)/techpack/audio/config/sdxpoorwillsautoconf.h
 endif
-ifeq ($(CONFIG_ARCH_SM6150), y)
-LINUXINCLUDE    += \
-                -include $(srctree)/techpack/audio/config/sm6150autoconf.h
-endif
-ifeq ($(CONFIG_ARCH_SDMMAGPIE), y)
+ifneq ($(filter y,$(CONFIG_ARCH_SM6150) $(CONFIG_ARCH_SDMMAGPIE)),)
 LINUXINCLUDE    += \
                 -include $(srctree)/techpack/audio/config/sm6150autoconf.h
 endif
