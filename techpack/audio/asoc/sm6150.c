@@ -8314,6 +8314,7 @@ static struct snd_soc_card *populate_snd_card_dailinks(struct device *dev)
 	u32 wcn_btfm_intf = 0;
 	const struct of_device_id *match;
 	u32 tasha_codec = 0;
+	u32 wsa_max_devs = 0;
 
 	match = of_match_node(sm6150_asoc_machine_of_match, dev->of_node);
 	if (!match) {
@@ -8348,6 +8349,17 @@ static struct snd_soc_card *populate_snd_card_dailinks(struct device *dev)
 			dev_dbg(dev, "%s: No DT match for tasha codec\n",
 				__func__);
 
+		/*
+		 * Boards without WSA speakers (qcom,wsa-max-devs = 0 or
+		 * missing) may have the WSA macro disabled; bolero then never
+		 * registers the wsa_macro_* DAIs and a link naming one of them
+		 * would keep the card deferred forever.
+		 */
+		rc = of_property_read_u32(dev->of_node, "qcom,wsa-max-devs",
+						&wsa_max_devs);
+		if (rc)
+			wsa_max_devs = 0;
+
 		if (tavil_codec) {
 			card->late_probe =
 				msm_snd_card_tavil_late_probe;
@@ -8364,7 +8376,7 @@ static struct snd_soc_card *populate_snd_card_dailinks(struct device *dev)
 				sizeof(msm_tasha_fe_dai_links));
 			total_links +=
 				ARRAY_SIZE(msm_tasha_fe_dai_links);
-		} else {
+		} else if (wsa_max_devs) {
 			memcpy(msm_sm6150_dai_links + total_links,
 				msm_bolero_fe_dai_links,
 				sizeof(msm_bolero_fe_dai_links));
@@ -8395,11 +8407,21 @@ static struct snd_soc_card *populate_snd_card_dailinks(struct device *dev)
 					sizeof(msm_tasha_be_dai_links));
 			total_links += ARRAY_SIZE(msm_tasha_be_dai_links);
 		} else {
-			memcpy(msm_sm6150_dai_links + total_links,
-			       msm_wsa_cdc_dma_be_dai_links,
-			       sizeof(msm_wsa_cdc_dma_be_dai_links));
-			total_links +=
-				ARRAY_SIZE(msm_wsa_cdc_dma_be_dai_links);
+			if (wsa_max_devs) {
+				memcpy(msm_sm6150_dai_links + total_links,
+				       msm_wsa_cdc_dma_be_dai_links,
+				       sizeof(msm_wsa_cdc_dma_be_dai_links));
+				total_links +=
+					ARRAY_SIZE(msm_wsa_cdc_dma_be_dai_links);
+			} else {
+				/*
+				 * The internal codec init hangs from the first
+				 * WSA link; without it, move it to the first
+				 * RX link (same bolero codec).
+				 */
+				msm_rx_tx_cdc_dma_be_dai_links[0].init =
+					&msm_int_audrx_init;
+			}
 
 			memcpy(msm_sm6150_dai_links + total_links,
 			       msm_rx_tx_cdc_dma_be_dai_links,
