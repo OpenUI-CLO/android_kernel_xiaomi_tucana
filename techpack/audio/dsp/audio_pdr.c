@@ -11,6 +11,8 @@
  */
 
 #include <linux/module.h>
+#include <linux/mutex.h>
+#include <linux/notifier.h>
 #include <linux/slab.h>
 #include <soc/qcom/service-locator.h>
 #include <soc/qcom/service-notifier.h>
@@ -25,9 +27,32 @@ static struct pd_qmi_client_data audio_pdr_services[AUDIO_PDR_DOMAIN_MAX] = {
 
 struct srcu_notifier_head audio_pdr_cb_list;
 
+/*
+ * The service locator answers only once. audio_pdr_lock makes that answer
+ * and a registration on audio_pdr_cb_list mutually exclusive, so a client
+ * gets the framework state exactly once: from the chain if it registered
+ * before the answer, from audio_pdr_register() if it registered after.
+ * The lock is held while the clients are called; they must not call
+ * audio_pdr_register() or audio_pdr_deregister() from their callback.
+ */
+static DEFINE_MUTEX(audio_pdr_lock);
+static bool audio_pdr_state_known;
+static unsigned long audio_pdr_state = AUDIO_PDR_FRAMEWORK_DOWN;
+
+/*
+ * Own copy of the first domain returned by the service locator, which frees
+ * its list as soon as audio_pdr_locator_callback() returns. The lock is a
+ * leaf: audio_pdr_service_register() is called by the clients from inside
+ * their framework callback, that is, with audio_pdr_lock held.
+ */
+static DEFINE_MUTEX(audio_pdr_domain_lock);
+static struct servreg_loc_entry_v01 audio_pdr_domains[AUDIO_PDR_DOMAIN_MAX];
+static bool audio_pdr_domain_valid[AUDIO_PDR_DOMAIN_MAX];
+
 static int audio_pdr_locator_callback(struct notifier_block *this,
 				      unsigned long opcode, void *data)
 {
+	struct pd_qmi_client_data *pd = data;
 	unsigned long pdr_state = AUDIO_PDR_FRAMEWORK_DOWN;
 
 	if (opcode == LOCATOR_DOWN) {
@@ -37,24 +62,27 @@ static int audio_pdr_locator_callback(struct notifier_block *this,
 		goto done;
 	}
 
-	memcpy(&audio_pdr_services, data,
-		sizeof(audio_pdr_services[AUDIO_PDR_DOMAIN_ADSP]));
-	if (audio_pdr_services[AUDIO_PDR_DOMAIN_ADSP].total_domains > 0 ) {
+	if (pd->total_domains > 0 && pd->domain_list) {
 		pr_debug("%s: Service %s, returned total domains %d, ",
 			__func__,
 			audio_pdr_services[AUDIO_PDR_DOMAIN_ADSP].service_name,
-			audio_pdr_services[AUDIO_PDR_DOMAIN_ADSP].
-			total_domains);
+			pd->total_domains);
+		mutex_lock(&audio_pdr_domain_lock);
+		audio_pdr_domains[AUDIO_PDR_DOMAIN_ADSP] = pd->domain_list[0];
+		audio_pdr_domain_valid[AUDIO_PDR_DOMAIN_ADSP] = true;
+		mutex_unlock(&audio_pdr_domain_lock);
 		pdr_state = AUDIO_PDR_FRAMEWORK_UP;
-		goto done;
 	} else
 		pr_err("%s: Service %s returned invalid total domains %d",
 			__func__,
 			audio_pdr_services[AUDIO_PDR_DOMAIN_ADSP].service_name,
-			audio_pdr_services[AUDIO_PDR_DOMAIN_ADSP].
-			total_domains);
+			pd->total_domains);
 done:
+	mutex_lock(&audio_pdr_lock);
+	audio_pdr_state = pdr_state;
+	audio_pdr_state_known = true;
 	srcu_notifier_call_chain(&audio_pdr_cb_list, pdr_state, NULL);
+	mutex_unlock(&audio_pdr_lock);
 	return NOTIFY_OK;
 }
 
@@ -69,15 +97,29 @@ static struct notifier_block audio_pdr_locator_nb = {
  *
  * @nb: notifier block
  *
+ * If the service locator has already answered, @nb is called with the
+ * framework state before this function returns.
+ *
  * Returns 0 on success or error on failure
  */
 int audio_pdr_register(struct notifier_block *nb)
 {
+	int ret;
+
 	if (nb == NULL) {
 		pr_err("%s: Notifier block is NULL\n", __func__);
 		return -EINVAL;
 	}
-	return srcu_notifier_chain_register(&audio_pdr_cb_list, nb);
+
+	mutex_lock(&audio_pdr_lock);
+	ret = srcu_notifier_chain_register(&audio_pdr_cb_list, nb);
+	if (!ret && audio_pdr_state_known) {
+		pr_info("%s: PDR framework state %lu was already known\n",
+			__func__, audio_pdr_state);
+		nb->notifier_call(nb, audio_pdr_state, NULL);
+	}
+	mutex_unlock(&audio_pdr_lock);
+	return ret;
 }
 EXPORT_SYMBOL(audio_pdr_register);
 
@@ -91,17 +133,25 @@ EXPORT_SYMBOL(audio_pdr_register);
  */
 int audio_pdr_deregister(struct notifier_block *nb)
 {
+	int ret;
+
 	if (nb == NULL) {
 		pr_err("%s: Notifier block is NULL\n", __func__);
 		return -EINVAL;
 	}
-	return srcu_notifier_chain_unregister(&audio_pdr_cb_list, nb);
+
+	mutex_lock(&audio_pdr_lock);
+	ret = srcu_notifier_chain_unregister(&audio_pdr_cb_list, nb);
+	mutex_unlock(&audio_pdr_lock);
+	return ret;
 }
 EXPORT_SYMBOL(audio_pdr_deregister);
 
 void *audio_pdr_service_register(int domain_id,
 				 struct notifier_block *nb, int *curr_state)
 {
+	struct servreg_loc_entry_v01 domain;
+	bool valid;
 	void *handle;
 
 	if ((domain_id < 0) ||
@@ -110,16 +160,22 @@ void *audio_pdr_service_register(int domain_id,
 		return ERR_PTR(-EINVAL);
 	}
 
-	handle = service_notif_register_notifier(
-		audio_pdr_services[domain_id].domain_list[0].name,
-		audio_pdr_services[domain_id].domain_list[0].instance_id,
-		nb, curr_state);
+	mutex_lock(&audio_pdr_domain_lock);
+	valid = audio_pdr_domain_valid[domain_id];
+	domain = audio_pdr_domains[domain_id];
+	mutex_unlock(&audio_pdr_domain_lock);
+	if (!valid) {
+		pr_err("%s: No domain known yet for service ID %d\n",
+			__func__, domain_id);
+		return ERR_PTR(-ENODEV);
+	}
+
+	handle = service_notif_register_notifier(domain.name,
+						 domain.instance_id,
+						 nb, curr_state);
 	if (IS_ERR_OR_NULL(handle)) {
 		pr_err("%s: Failed to register for service %s, instance %d\n",
-			__func__,
-			audio_pdr_services[domain_id].domain_list[0].name,
-			audio_pdr_services[domain_id].domain_list[0].
-			instance_id);
+			__func__, domain.name, domain.instance_id);
 	}
 	return handle;
 }
