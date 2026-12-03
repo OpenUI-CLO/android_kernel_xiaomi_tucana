@@ -1785,7 +1785,7 @@ enum Tfa98xx_Error tfa98xx_write_register16(struct tfa_device *tfa,
 retry:
 	ret = regmap_write(tfa98xx->regmap, subaddress, value);
 	if (ret < 0) {
-		pr_warn("i2c error, retries left: %d\n", retries);
+		pr_warn_ratelimited("i2c error, retries left: %d\n", retries);
 		if (retries) {
 			retries--;
 			msleep(I2C_RETRY_DELAY);
@@ -1828,7 +1828,7 @@ enum Tfa98xx_Error tfa98xx_read_register16(struct tfa_device *tfa,
 retry:
 	ret = regmap_read(tfa98xx->regmap, subaddress, &value);
 	if (ret < 0) {
-		pr_warn("i2c error at subaddress 0x%x, retries left: %d\n",
+		pr_warn_ratelimited("i2c error at subaddress 0x%x, retries left: %d\n",
 					subaddress, retries);
 		if (retries) {
 			retries--;
@@ -1984,7 +1984,7 @@ enum Tfa98xx_Error tfa98xx_write_raw(struct tfa_device *tfa,
 retry:
 	ret = i2c_master_send(tfa98xx->i2c, data, len);
 	if (ret < 0) {
-		pr_warn("i2c error, retries left: %d\n", retries);
+		pr_warn_ratelimited("i2c error, retries left: %d\n", retries);
 		if (retries) {
 			retries--;
 			msleep(I2C_RETRY_DELAY);
@@ -2988,7 +2988,7 @@ static ssize_t tfa98xx_rw_write(struct file *filp, struct kobject *kobj,
 retry:
 	ret = i2c_master_send(tfa98xx->i2c, data, count + 1);
 	if (ret < 0) {
-		pr_warn("i2c error, retries left: %d\n", retries);
+		pr_warn_ratelimited("i2c error, retries left: %d\n", retries);
 		if (retries) {
 			retries--;
 			msleep(I2C_RETRY_DELAY);
@@ -3027,7 +3027,7 @@ static ssize_t tfa98xx_rw_read(struct file *filp, struct kobject *kobj,
 retry:
 	ret = i2c_transfer(tfa98xx->i2c->adapter, msgs, ARRAY_SIZE(msgs));
 	if (ret < 0) {
-		pr_warn("i2c error, retries left: %d\n", retries);
+		pr_warn_ratelimited("i2c error, retries left: %d\n", retries);
 		if (retries) {
 			retries--;
 			msleep(I2C_RETRY_DELAY);
