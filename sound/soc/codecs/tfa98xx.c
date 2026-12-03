@@ -2191,6 +2191,17 @@ static void tfa98xx_container_loaded(const struct firmware *cont,
 		ret = tfa98xx_tfa_start(tfa98xx, tfa98xx->profile, tfa98xx->vstep);
 		if (ret == Tfa98xx_Error_Not_Supported)
 			tfa98xx->dsp_fw_state = TFA98XX_DSP_FW_FAIL;
+		/*
+		 * The preload leaves the device in the operating state
+		 * (PWDN=0), only muted. Nothing is playing yet: put it back
+		 * in power-down, as after a stream, so that the amplifier
+		 * stays off from boot until the first playback. A stream
+		 * that has started in the meantime keeps the device.
+		 */
+		if (tfa98xx->pstream == 0 && tfa98xx->cstream == 0) {
+			tfa_dev_stop(tfa98xx->tfa);
+			tfa98xx->dsp_init = TFA98XX_DSP_INIT_STOPPED;
+		}
 		mutex_unlock(&tfa98xx->dsp_lock);
 	}
 
