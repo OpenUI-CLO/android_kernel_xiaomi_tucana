@@ -8332,15 +8332,25 @@ static void msm_pri_mi2s_rx_pick_codec(struct device *dev,
 	struct i2c_client *client;
 	const char *why = NULL;
 	char *codec_name = NULL, *dai_name = NULL;
+	bool found = false;
 
 	msm_pri_mi2s_rx_codec_msg[0] = '\0';
 
-	np = of_find_compatible_node(NULL, NULL, "nxp,tfa98xx");
-	if (!np)
+	/*
+	 * The first enabled node: a disabled one earlier in the tree (a
+	 * variant of the board in the same dtb) must not hide it. Leaving
+	 * the loop with break keeps the reference on np.
+	 */
+	for_each_compatible_node(np, NULL, "nxp,tfa98xx") {
+		found = true;
+		if (of_device_is_available(np))
+			break;
+	}
+	if (!found)
 		return;
 
-	if (!of_device_is_available(np)) {
-		why = "nxp,tfa98xx node disabled";
+	if (!np) {
+		why = "every nxp,tfa98xx node is disabled";
 		goto out;
 	}
 	if (tfa_force_stub) {
