@@ -984,8 +984,16 @@ static int __init ramoops_memreserve(char *p)
 	size = memparse(p, &p) & PAGE_MASK;
 	ramoops_data.mem_size = size;
 	ramoops_data.mem_address = 0xB0000000;
+	/*
+	 * Layout, in the order ramoops_probe() carves it: dump records
+	 * (what is left: a quarter, as four records), console, pmsg.
+	 * With the 4M the bootloader passes: 4 x 256K, 2M and 1M.
+	 * Without dump records a panic taken while the consoles are
+	 * suspended leaves nothing behind.
+	 */
+	ramoops_data.record_size = size / 16;
 	ramoops_data.console_size = size / 2;
-	ramoops_data.pmsg_size = size / 2;
+	ramoops_data.pmsg_size = size / 4;
 	ramoops_data.dump_oops = 1;
 
 	pr_info("msm_reserve_ramoops_memory addr=%llx,size=%lx\n",
