@@ -3815,7 +3815,9 @@ enum tfa_error tfa_dev_set_state(struct tfa_device *tfa, enum tfa_state state, i
 										* Disable MTP clock to protect memory.
 										* However in case of calibration wait for DSP! (This should be case only during calibration).
 										*/
-		if (TFA_GET_BF(tfa, MTPOTC) == 1 && tfa->tfa_family == 2) {
+		/* without a DSP nothing calibrates unless it was asked for */
+		if (TFA_GET_BF(tfa, MTPOTC) == 1 && tfa->tfa_family == 2 &&
+		    (is_calibration || !tfa->is_probus_device)) {
 			count = MTPEX_WAIT_NTRIES * 4; /* Calibration takes a lot of time */
 			while ((TFA_GET_BF(tfa, MTPEX) != 1) && count) {
 				msleep_interruptible(10);
