@@ -93,6 +93,21 @@ static int pcm_no_constraint;
 module_param(pcm_no_constraint, int, S_IRUGO);
 MODULE_PARM_DESC(pcm_no_constraint, "do not use constraints for PCM parameters\n");
 
+/*
+ * A probus device (TFA9872/9874/9878) has no DSP of its own. The library
+ * leaves tfa->ext_dsp at -1 ("none") for it, and with that value
+ * tfa_dev_start() still runs the DSP start-up, whose first message
+ * (tfaGetFwApiVersion) has nowhere to go in this driver: dsp_msg() ends in
+ * tfa98xx_write_dsp(), which returns Not_Supported, the start fails and
+ * the amplifier never leaves power-down. With ext_dsp 0 ("no_dsp")
+ * tfa_dev_start() stops after tfaRunStartup(), that is, after writing the
+ * registers and bitfields of the container file, and the amplifier works
+ * as a plain I2S amplifier with the algorithm in bypass.
+ */
+static int probus_ext_dsp;
+module_param(probus_ext_dsp, int, S_IRUGO);
+MODULE_PARM_DESC(probus_ext_dsp, "ext_dsp of a device without DSP: 0=no DSP, amplifier in bypass (default), -1=as the library sets it (needs a DSP message transport)");
+
 static void tfa98xx_tapdet_check_update(struct tfa98xx *tfa98xx);
 static int tfa98xx_get_fssel(unsigned int rate);
 static void tfa98xx_interrupt_enable(struct tfa98xx *tfa98xx, bool enable);
@@ -2102,6 +2117,18 @@ static void tfa98xx_container_loaded(const struct firmware *cont,
 		dev_err(tfa98xx->dev, "Failed to probe TFA98xx @ 0x%.2x\n",
 						tfa98xx->i2c->addr);
 		return;
+	}
+
+	/* tfa_dev_probe() has just set ext_dsp to -1: see probus_ext_dsp */
+	if (tfa98xx->tfa->is_probus_device) {
+		if (probus_ext_dsp == 0)
+			tfa98xx->tfa->ext_dsp = 0;
+		dev_info(tfa98xx->dev,
+			"device without DSP: ext_dsp=%d (%s)\n",
+			tfa98xx->tfa->ext_dsp,
+			tfa98xx->tfa->ext_dsp == 0 ?
+			"bypass, only the registers of the container" :
+			"library default, DSP messages will fail");
 	}
 
 	tfa98xx->tfa->dev_idx = tfa_cont_get_idx(tfa98xx->tfa);
