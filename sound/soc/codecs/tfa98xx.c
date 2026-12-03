@@ -2757,6 +2757,18 @@ static int tfa98xx_probe(struct snd_soc_codec *codec)
 
 	ret = tfa98xx_load_container(tfa98xx);
 	pr_debug("Container loading requested: %d\n", ret);
+	if (ret) {
+		/*
+		 * This is the probe of a codec of the sound card: an error
+		 * here would take the whole card down, for good. Without
+		 * the container file only this amplifier stays off.
+		 */
+		dev_err(codec->dev,
+			"cannot request %s (%d): the amplifier stays off\n",
+			fw_name, ret);
+		tfa98xx->dsp_fw_state = TFA98XX_DSP_FW_FAIL;
+		ret = 0;
+	}
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(3, 16, 0)
 	codec->control_data = tfa98xx->regmap;
