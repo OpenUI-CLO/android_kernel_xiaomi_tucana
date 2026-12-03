@@ -2129,6 +2129,15 @@ static void tfa98xx_container_loaded(const struct firmware *cont,
 			tfa98xx->tfa->ext_dsp == 0 ?
 			"bypass, only the registers of the container" :
 			"library default, DSP messages will fail");
+		/*
+		 * In bypass nothing uses the speaker calibration, and the
+		 * put of the "<app> Calibration" mixer control programs the
+		 * MTP of the device (MTPEX and RE25) with whatever value
+		 * any process that can open the mixer writes to it. Do not
+		 * create that control.
+		 */
+		if (tfa98xx->tfa->ext_dsp == 0)
+			tfa98xx->flags &= ~TFA98XX_FLAG_CALIBRATION_CTL;
 	}
 
 	tfa98xx->tfa->dev_idx = tfa_cont_get_idx(tfa98xx->tfa);
