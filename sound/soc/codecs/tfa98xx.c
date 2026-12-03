@@ -93,6 +93,21 @@ static int pcm_no_constraint;
 module_param(pcm_no_constraint, int, S_IRUGO);
 MODULE_PARM_DESC(pcm_no_constraint, "do not use constraints for PCM parameters\n");
 
+/*
+ * A probus device (TFA9872/9874/9878) has no DSP of its own. The library
+ * leaves tfa->ext_dsp at -1 ("none") for it, and with that value
+ * tfa_dev_start() still runs the DSP start-up, whose first message
+ * (tfaGetFwApiVersion) has nowhere to go in this driver: dsp_msg() ends in
+ * tfa98xx_write_dsp(), which returns Not_Supported, the start fails and
+ * the amplifier never leaves power-down. With ext_dsp 0 ("no_dsp")
+ * tfa_dev_start() stops after tfaRunStartup(), that is, after writing the
+ * registers and bitfields of the container file, and the amplifier works
+ * as a plain I2S amplifier with the algorithm in bypass.
+ */
+static int probus_ext_dsp;
+module_param(probus_ext_dsp, int, S_IRUGO);
+MODULE_PARM_DESC(probus_ext_dsp, "ext_dsp of a device without DSP: 0=no DSP, amplifier in bypass (default), -1=as the library sets it (needs a DSP message transport)");
+
 static void tfa98xx_tapdet_check_update(struct tfa98xx *tfa98xx);
 static int tfa98xx_get_fssel(unsigned int rate);
 static void tfa98xx_interrupt_enable(struct tfa98xx *tfa98xx, bool enable);
@@ -329,6 +344,18 @@ static void tfa98xx_inputdev_unregister(struct tfa98xx *tfa98xx)
 }
 
 #ifdef CONFIG_DEBUG_FS
+/*
+ * The debugfs files exist from the I2C probe on, but tfa->dev_ops (the
+ * register access functions) and tfa->cnt are only filled in when the
+ * container file has loaded, and the work queue when the codec has
+ * probed. Until then, or if that failed, the files that touch the
+ * device must not be served: they would call through NULL pointers.
+ */
+static bool tfa98xx_dbgfs_ready(struct tfa98xx *tfa98xx)
+{
+	return tfa98xx->tfa && tfa98xx->dsp_fw_state == TFA98XX_DSP_FW_OK;
+}
+
 /* OTC reporting
  * Returns the MTP0 OTC bit value
  */
@@ -337,6 +364,9 @@ static int tfa98xx_dbgfs_otc_get(void *data, u64 *val)
 	struct i2c_client *i2c = (struct i2c_client *)data;
 	struct tfa98xx *tfa98xx = i2c_get_clientdata(i2c);
 	int value;
+
+	if (!tfa98xx_dbgfs_ready(tfa98xx))
+		return -ENODEV;
 
 	mutex_lock(&tfa98xx->dsp_lock);
 	value = tfa_dev_mtp_get(tfa98xx->tfa, TFA_MTP_OTC);
@@ -358,6 +388,9 @@ static int tfa98xx_dbgfs_otc_set(void *data, u64 val)
 	struct i2c_client *i2c = (struct i2c_client *)data;
 	struct tfa98xx *tfa98xx = i2c_get_clientdata(i2c);
 	enum tfa_error err;
+
+	if (!tfa98xx_dbgfs_ready(tfa98xx))
+		return -ENODEV;
 
 	if (val != 0 && val != 1) {
 		pr_err("[0x%x] Unexpected value %llu\n", tfa98xx->i2c->addr, val);
@@ -384,6 +417,9 @@ static int tfa98xx_dbgfs_mtpex_get(void *data, u64 *val)
 	struct tfa98xx *tfa98xx = i2c_get_clientdata(i2c);
 	int value;
 
+	if (!tfa98xx_dbgfs_ready(tfa98xx))
+		return -ENODEV;
+
 	mutex_lock(&tfa98xx->dsp_lock);
 	value = tfa_dev_mtp_get(tfa98xx->tfa, TFA_MTP_EX);
 	mutex_unlock(&tfa98xx->dsp_lock);
@@ -405,6 +441,9 @@ static int tfa98xx_dbgfs_mtpex_set(void *data, u64 val)
 	struct i2c_client *i2c = (struct i2c_client *)data;
 	struct tfa98xx *tfa98xx = i2c_get_clientdata(i2c);
 	enum tfa_error err;
+
+	if (!tfa98xx_dbgfs_ready(tfa98xx))
+		return -ENODEV;
 
 	if (val != 0) {
 		pr_err("[0x%x] Can only clear MTPEX (0 value expected)\n", tfa98xx->i2c->addr);
@@ -430,6 +469,9 @@ static int tfa98xx_dbgfs_temp_get(void *data, u64 *val)
 	struct i2c_client *i2c = (struct i2c_client *)data;
 	struct tfa98xx *tfa98xx = i2c_get_clientdata(i2c);
 
+	if (!tfa98xx_dbgfs_ready(tfa98xx))
+		return -ENODEV;
+
 	mutex_lock(&tfa98xx->dsp_lock);
 	*val = tfa98xx_get_exttemp(tfa98xx->tfa);
 	mutex_unlock(&tfa98xx->dsp_lock);
@@ -443,6 +485,9 @@ static int tfa98xx_dbgfs_temp_set(void *data, u64 val)
 {
 	struct i2c_client *i2c = (struct i2c_client *)data;
 	struct tfa98xx *tfa98xx = i2c_get_clientdata(i2c);
+
+	if (!tfa98xx_dbgfs_ready(tfa98xx))
+		return -ENODEV;
 
 	mutex_lock(&tfa98xx->dsp_lock);
 	tfa98xx_set_exttemp(tfa98xx->tfa, (short)val);
@@ -463,6 +508,9 @@ static ssize_t tfa98xx_dbgfs_start_set(struct file *file,
 	char buf[32];
 	const char ref[] = "please calibrate now";
 	int buf_size, cal_profile = 0;
+
+	if (!tfa98xx_dbgfs_ready(tfa98xx))
+		return -ENODEV;
 
 	/* check string length, and account for eol */
 	if (count > sizeof(ref) + 1 || count < (sizeof(ref) - 1))
@@ -511,6 +559,9 @@ static ssize_t tfa98xx_dbgfs_r_read(struct file *file,
 	char *str;
 	uint16_t status;
 	int ret;
+
+	if (!tfa98xx_dbgfs_ready(tfa98xx))
+		return -ENODEV;
 
 	mutex_lock(&tfa98xx->dsp_lock);
 
@@ -624,6 +675,9 @@ static ssize_t tfa98xx_dbgfs_dsp_state_set(struct file *file,
 	const char mon_stop_cmd[] = "monitor stop";
 	int buf_size;
 
+	if (!tfa98xx_dbgfs_ready(tfa98xx))
+		return -ENODEV;
+
 	buf_size = min(count, (size_t)(sizeof(buf) - 1));
 	if (copy_from_user(buf, user_buf, buf_size))
 		return -EFAULT;
@@ -696,7 +750,7 @@ static ssize_t tfa98xx_dbgfs_rpc_read(struct file *file,
 	uint8_t *buffer;
 	enum Tfa98xx_Error error;
 
-	if (tfa98xx->tfa == NULL) {
+	if (!tfa98xx_dbgfs_ready(tfa98xx)) {
 		pr_debug("[0x%x] dsp is not available\n", tfa98xx->i2c->addr);
 		return -ENODEV;
 	}
@@ -738,7 +792,7 @@ static ssize_t tfa98xx_dbgfs_rpc_send(struct file *file,
 	enum Tfa98xx_Error error;
 	int err = 0;
 
-	if (tfa98xx->tfa == NULL) {
+	if (!tfa98xx_dbgfs_ready(tfa98xx)) {
 		pr_debug("[0x%x] dsp is not available\n", tfa98xx->i2c->addr);
 		return -ENODEV;
 	}
@@ -754,8 +808,10 @@ static ssize_t tfa98xx_dbgfs_rpc_send(struct file *file,
 	}
 	msg_file->size = count;
 
-	if (copy_from_user(msg_file->data, user_buf, count))
+	if (copy_from_user(msg_file->data, user_buf, count)) {
+		kfree(msg_file);
 		return -EFAULT;
+	}
 
 	mutex_lock(&tfa98xx->dsp_lock);
 	if ((msg_file->data[0] == 'M') && (msg_file->data[1] == 'G')) {
@@ -876,23 +932,29 @@ static void tfa98xx_debug_init(struct tfa98xx *tfa98xx,
 
 	scnprintf(name, MAX_CONTROL_NAME, "%s-%x", i2c->name, i2c->addr);
 	tfa98xx->dbg_dir = debugfs_create_dir(name, NULL);
-	debugfs_create_file("OTC", S_IRUGO | S_IWUGO, tfa98xx->dbg_dir,
+	/*
+	 * Root only, to read as well as to write: writing these files
+	 * programs the MTP, starts the amplifier or sends raw DSP messages,
+	 * and reading "R" (and writing "calibrate") runs a speaker
+	 * calibration.
+	 */
+	debugfs_create_file("OTC", S_IRUSR | S_IWUSR, tfa98xx->dbg_dir,
 		i2c, &tfa98xx_dbgfs_calib_otc_fops);
-	debugfs_create_file("MTPEX", S_IRUGO | S_IWUGO, tfa98xx->dbg_dir,
+	debugfs_create_file("MTPEX", S_IRUSR | S_IWUSR, tfa98xx->dbg_dir,
 		i2c, &tfa98xx_dbgfs_calib_mtpex_fops);
-	debugfs_create_file("TEMP", S_IRUGO | S_IWUGO, tfa98xx->dbg_dir,
+	debugfs_create_file("TEMP", S_IRUSR | S_IWUSR, tfa98xx->dbg_dir,
 		i2c, &tfa98xx_dbgfs_calib_temp_fops);
-	debugfs_create_file("calibrate", S_IRUGO | S_IWUGO, tfa98xx->dbg_dir,
+	debugfs_create_file("calibrate", S_IRUSR | S_IWUSR, tfa98xx->dbg_dir,
 		i2c, &tfa98xx_dbgfs_calib_start_fops);
-	debugfs_create_file("R", S_IRUGO, tfa98xx->dbg_dir,
+	debugfs_create_file("R", S_IRUSR, tfa98xx->dbg_dir,
 		i2c, &tfa98xx_dbgfs_r_fops);
 	debugfs_create_file("version", S_IRUGO, tfa98xx->dbg_dir,
 		i2c, &tfa98xx_dbgfs_version_fops);
-	debugfs_create_file("dsp-state", S_IRUGO | S_IWUGO, tfa98xx->dbg_dir,
+	debugfs_create_file("dsp-state", S_IRUSR | S_IWUSR, tfa98xx->dbg_dir,
 		i2c, &tfa98xx_dbgfs_dsp_state_fops);
-	debugfs_create_file("fw-state", S_IRUGO | S_IWUGO, tfa98xx->dbg_dir,
+	debugfs_create_file("fw-state", S_IRUSR | S_IWUSR, tfa98xx->dbg_dir,
 		i2c, &tfa98xx_dbgfs_fw_state_fops);
-	debugfs_create_file("rpc", S_IRUGO | S_IWUGO, tfa98xx->dbg_dir,
+	debugfs_create_file("rpc", S_IRUSR | S_IWUSR, tfa98xx->dbg_dir,
 		i2c, &tfa98xx_dbgfs_rpc_fops);
 
 	if (tfa98xx->flags & TFA98XX_FLAG_SAAM_AVAILABLE) {
@@ -1723,7 +1785,7 @@ enum Tfa98xx_Error tfa98xx_write_register16(struct tfa_device *tfa,
 retry:
 	ret = regmap_write(tfa98xx->regmap, subaddress, value);
 	if (ret < 0) {
-		pr_warn("i2c error, retries left: %d\n", retries);
+		pr_warn_ratelimited("i2c error, retries left: %d\n", retries);
 		if (retries) {
 			retries--;
 			msleep(I2C_RETRY_DELAY);
@@ -1766,7 +1828,7 @@ enum Tfa98xx_Error tfa98xx_read_register16(struct tfa_device *tfa,
 retry:
 	ret = regmap_read(tfa98xx->regmap, subaddress, &value);
 	if (ret < 0) {
-		pr_warn("i2c error at subaddress 0x%x, retries left: %d\n",
+		pr_warn_ratelimited("i2c error at subaddress 0x%x, retries left: %d\n",
 					subaddress, retries);
 		if (retries) {
 			retries--;
@@ -1865,6 +1927,7 @@ enum Tfa98xx_Error tfa98xx_read_data(struct tfa_device *tfa,
 
 	if (tfa == NULL) {
 		pr_err("No device available\n");
+		kfree(reg_buf);
 		return Tfa98xx_Error_Fail;
 	}
 
@@ -1921,7 +1984,7 @@ enum Tfa98xx_Error tfa98xx_write_raw(struct tfa_device *tfa,
 retry:
 	ret = i2c_master_send(tfa98xx->i2c, data, len);
 	if (ret < 0) {
-		pr_warn("i2c error, retries left: %d\n", retries);
+		pr_warn_ratelimited("i2c error, retries left: %d\n", retries);
 		if (retries) {
 			retries--;
 			msleep(I2C_RETRY_DELAY);
@@ -2095,6 +2158,27 @@ static void tfa98xx_container_loaded(const struct firmware *cont,
 		return;
 	}
 
+	/* tfa_dev_probe() has just set ext_dsp to -1: see probus_ext_dsp */
+	if (tfa98xx->tfa->is_probus_device) {
+		if (probus_ext_dsp == 0)
+			tfa98xx->tfa->ext_dsp = 0;
+		dev_info(tfa98xx->dev,
+			"device without DSP: ext_dsp=%d (%s)\n",
+			tfa98xx->tfa->ext_dsp,
+			tfa98xx->tfa->ext_dsp == 0 ?
+			"bypass, only the registers of the container" :
+			"library default, DSP messages will fail");
+		/*
+		 * In bypass nothing uses the speaker calibration, and the
+		 * put of the "<app> Calibration" mixer control programs the
+		 * MTP of the device (MTPEX and RE25) with whatever value
+		 * any process that can open the mixer writes to it. Do not
+		 * create that control.
+		 */
+		if (tfa98xx->tfa->ext_dsp == 0)
+			tfa98xx->flags &= ~TFA98XX_FLAG_CALIBRATION_CTL;
+	}
+
 	tfa98xx->tfa->dev_idx = tfa_cont_get_idx(tfa98xx->tfa);
 	if (tfa98xx->tfa->dev_idx < 0) {
 		dev_err(tfa98xx->dev, "Failed to find TFA98xx @ 0x%.2x in \
@@ -2149,12 +2233,36 @@ static void tfa98xx_container_loaded(const struct firmware *cont,
 		tfa_reset(tfa98xx->tfa);
 	}
 
-	/* Preload settings using internal clock on TFA2 */
-	if (tfa98xx->tfa->tfa_family == 2) {
+	/*
+	 * Preload settings using internal clock on TFA2.
+	 *
+	 * Not on a device without DSP: its set_mute does nothing and the
+	 * operating state sets AMPE=1, so the preload would enable the
+	 * output stage at every boot with nothing playing. Its first
+	 * stream does the cold start instead (tfa_is_cold() reads
+	 * MANSCONF), with the I2S clock already there.
+	 */
+	if (tfa98xx->tfa->tfa_family == 2 &&
+	    !tfa98xx->tfa->is_probus_device) {
 		mutex_lock(&tfa98xx->dsp_lock);
 		ret = tfa98xx_tfa_start(tfa98xx, tfa98xx->profile, tfa98xx->vstep);
 		if (ret == Tfa98xx_Error_Not_Supported)
 			tfa98xx->dsp_fw_state = TFA98XX_DSP_FW_FAIL;
+		/*
+		 * The preload leaves the device in the operating state
+		 * (PWDN=0), muted. Nothing is playing yet: put it back in
+		 * power-down, as after a stream, so that the amplifier
+		 * stays off from boot until the first playback. A stream
+		 * that has started in the meantime keeps the device.
+		 */
+		if (tfa98xx->pstream == 0 && tfa98xx->cstream == 0) {
+			ret = tfa_dev_stop(tfa98xx->tfa);
+			if (ret != tfa_error_ok)
+				dev_err(tfa98xx->dev,
+					"power-down after the preload failed (%d): the amplifier may still be on\n",
+					ret);
+			tfa98xx->dsp_init = TFA98XX_DSP_INIT_STOPPED;
+		}
 		mutex_unlock(&tfa98xx->dsp_lock);
 	}
 
@@ -2688,6 +2796,18 @@ static int tfa98xx_probe(struct snd_soc_codec *codec)
 
 	ret = tfa98xx_load_container(tfa98xx);
 	pr_debug("Container loading requested: %d\n", ret);
+	if (ret) {
+		/*
+		 * This is the probe of a codec of the sound card: an error
+		 * here would take the whole card down, for good. Without
+		 * the container file only this amplifier stays off.
+		 */
+		dev_err(codec->dev,
+			"cannot request %s (%d): the amplifier stays off\n",
+			fw_name, ret);
+		tfa98xx->dsp_fw_state = TFA98XX_DSP_FW_FAIL;
+		ret = 0;
+	}
 
 #if LINUX_VERSION_CODE < KERNEL_VERSION(3, 16, 0)
 	codec->control_data = tfa98xx->regmap;
@@ -2868,7 +2988,7 @@ static ssize_t tfa98xx_rw_write(struct file *filp, struct kobject *kobj,
 retry:
 	ret = i2c_master_send(tfa98xx->i2c, data, count + 1);
 	if (ret < 0) {
-		pr_warn("i2c error, retries left: %d\n", retries);
+		pr_warn_ratelimited("i2c error, retries left: %d\n", retries);
 		if (retries) {
 			retries--;
 			msleep(I2C_RETRY_DELAY);
@@ -2907,7 +3027,7 @@ static ssize_t tfa98xx_rw_read(struct file *filp, struct kobject *kobj,
 retry:
 	ret = i2c_transfer(tfa98xx->i2c->adapter, msgs, ARRAY_SIZE(msgs));
 	if (ret < 0) {
-		pr_warn("i2c error, retries left: %d\n", retries);
+		pr_warn_ratelimited("i2c error, retries left: %d\n", retries);
 		if (retries) {
 			retries--;
 			msleep(I2C_RETRY_DELAY);
@@ -3132,6 +3252,8 @@ static int tfa98xx_i2c_probe(struct i2c_client *i2c,
 		if (ret != 0) {
 			dev_err(&i2c->dev, "Failed to request IRQ %d: %d\n",
 				gpio_to_irq(tfa98xx->irq_gpio), ret);
+			/* do not leave a codec registered on freed memory */
+			snd_soc_unregister_codec(&i2c->dev);
 			return ret;
 		}
 	} else {
@@ -3257,10 +3379,14 @@ static int __init tfa98xx_i2c_init(void)
 		NULL); /* Object constructor */
 	if (!tfa98xx_cache) {
 		pr_err("tfa98xx can't create memory pool\n");
-		ret = -ENOMEM;
+		return -ENOMEM;
 	}
 
 	ret = i2c_add_driver(&tfa98xx_i2c_driver);
+	if (ret) {
+		kmem_cache_destroy(tfa98xx_cache);
+		tfa98xx_cache = NULL;
+	}
 
 	return ret;
 }
