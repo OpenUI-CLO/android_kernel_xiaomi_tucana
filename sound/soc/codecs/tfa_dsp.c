@@ -48,6 +48,8 @@ void tfa9890_ops(struct tfa_device_ops *ops);
 void tfa9895_ops(struct tfa_device_ops *ops);
 void tfa9894_ops(struct tfa_device_ops *ops);
 
+static enum Tfa98xx_Error tfa_level_cap_apply(struct tfa_device *tfa);
+
 #ifndef MIN
 #define MIN(A, B) (A < B?A:B)
 #endif
@@ -249,6 +251,7 @@ void tfa_set_query_info(struct tfa_device *tfa)
 	tfa->partial_enable = 0;
 	tfa->convert_dsp32 = 0;
 	tfa->sync_iv_delay = 0;
+	tfa->level_cap = -1;
 
 	/* TODO use the getfeatures() for retrieving the features [artf103523]
 	tfa->supportDrc = supportNotSet;*/
@@ -2936,6 +2939,14 @@ enum Tfa98xx_Error tfaRunStartup(struct tfa_device *tfa, int profile)
 	err = tfaContWriteRegsProf(tfa, profile);
 	PRINT_ASSERT(err);
 
+	/*
+	 * With an output level cap the boost converter must not even start:
+	 * take the gain and DCA down while the device is still in power-down.
+	 */
+	err = tfa_level_cap_apply(tfa);
+	if (err)
+		return err;
+
 	/* Factory trimming for the Boost converter */
 	tfa98xx_factory_trimmer(tfa);
 
@@ -3129,6 +3140,57 @@ enum Tfa98xx_Error tfaRunWaitCalibration(struct tfa_device *tfa, int *calibrateD
 }
 
 /*
+ * Output level cap of a TFA9874 (tfa->level_cap >= 0): the registers and
+ * the profile of the container have just been written, or the device is
+ * warm and still holds what the last start left. Lower AMPGAIN to the cap
+ * if it is above it and turn the boost converter off (DCA = 0), so that the
+ * output stage runs from the battery voltage. tfa_set_bf() only writes a
+ * register whose value changes: on a warm start this is two reads.
+ *
+ * A cap that was asked for and cannot be applied is an error: the caller
+ * must not leave the amplifier enabled.
+ */
+static enum Tfa98xx_Error tfa_level_cap_apply(struct tfa_device *tfa)
+{
+	int gain;
+
+	if (tfa->level_cap < 0)
+		return Tfa98xx_Error_Ok;
+
+	if ((tfa->rev & 0xff) != 0x74)
+		return Tfa98xx_Error_Not_Supported;
+
+	gain = tfa_get_bf(tfa, TFA9874_BF_AMPGAIN);
+	if (gain < 0)
+		return Tfa98xx_Error_Fail;
+
+	if (gain > tfa->level_cap &&
+	    tfa_set_bf(tfa, TFA9874_BF_AMPGAIN, (uint16_t)tfa->level_cap) != 0)
+		return Tfa98xx_Error_Fail;
+
+	if (tfa_set_bf(tfa, TFA9874_BF_DCA, 0) != 0)
+		return Tfa98xx_Error_Fail;
+
+	return Tfa98xx_Error_Ok;
+}
+
+void tfa_dev_read_level(struct tfa_device *tfa, int *ampgain, int *boost)
+{
+	*ampgain = -1;
+	*boost = -1;
+
+	if ((tfa->rev & 0xff) != 0x74)
+		return;
+
+	*ampgain = tfa_get_bf(tfa, TFA9874_BF_AMPGAIN);
+	if (*ampgain < 0)
+		*ampgain = -1;
+	*boost = tfa_get_bf(tfa, TFA9874_BF_DCA);
+	if (*boost < 0)
+		*boost = -1;
+}
+
+/*
  * tfa_dev_start will only do the basics: Going from powerdown to operating or a profile switch.
  * for calibrating or akoustic shock handling use the tfa98xxCalibration function.
  */
@@ -3165,6 +3227,14 @@ enum tfa_error tfa_dev_start(struct tfa_device *tfa, int next_profile, int vstep
 		if (err != Tfa98xx_Error_Ok)
 			goto error_exit;
 
+		/*
+		 * Again here for the warm start, which writes nothing above:
+		 * before the operating state enables the output stage.
+		 */
+		err = tfa_level_cap_apply(tfa);
+		if (err != Tfa98xx_Error_Ok)
+			goto error_exit;
+
 		/* Make sure internal oscillator is running for DSP devices (non-dsp and max1 this is no-op) */
 		tfa98xx_set_osc_powerdown(tfa, 0);
 
@@ -3176,6 +3246,11 @@ enum tfa_error tfa_dev_start(struct tfa_device *tfa, int next_profile, int vstep
 	/* Profile switching */
 	if ((next_profile != active_profile && active_profile >= 0)) {
 		err = tfaContWriteProfile(tfa, next_profile, vstep);
+		if (err != Tfa98xx_Error_Ok)
+			goto error_exit;
+
+		/* the new profile may have set the gain and the boost again */
+		err = tfa_level_cap_apply(tfa);
 		if (err != Tfa98xx_Error_Ok)
 			goto error_exit;
 	}

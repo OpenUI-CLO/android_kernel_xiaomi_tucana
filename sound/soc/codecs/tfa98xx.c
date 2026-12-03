@@ -108,6 +108,62 @@ static int probus_ext_dsp;
 module_param(probus_ext_dsp, int, S_IRUGO);
 MODULE_PARM_DESC(probus_ext_dsp, "ext_dsp of a device without DSP: 0=no DSP, amplifier in bypass (default), -1=as the library sets it (needs a DSP message transport)");
 
+/*
+ * Output level cap of the TFA9874 while it plays without speaker protection.
+ *
+ * What the container of MIUI asks for (tfa98xx.cnt, decoded): AMPGAIN stays
+ * at the 190 that tfa9874_specific() writes (register 0x52 = 0x57dc; the
+ * power-on value is 182), DCVOS = 63 is the highest boost voltage and the
+ * "speaker" profile turns the boost converter on (DCA = 1). Stock calls the
+ * matching configuration of its ADSP algorithm "10V": about 10 V peak at
+ * digital full scale, 6 W into 8 ohm, for a micro speaker of about 1 W.
+ * Stock keeps that safe with the excursion and temperature model that runs
+ * in the ADSP; here the device runs in bypass (probus_ext_dsp = 0), it has
+ * no volume register and its mute does nothing, so the level of the samples
+ * would be the only limit.
+ *
+ * With ampgain_cap below 255 tfa_dev_start() does two things after it has
+ * written the registers and the profile of the container, on every start,
+ * cold or warm, and before the output stage is enabled:
+ *
+ *  - AMPGAIN is lowered to ampgain_cap if the container asks for more;
+ *  - DCA is cleared: no boost, the output stage runs from the battery.
+ *
+ * tfa98xx_tfa_start() reads both fields back, and powers the amplifier down
+ * if they are not what was asked.
+ *
+ * Numbers. There is no datasheet in this tree, so the gain law is INFERRED:
+ * AMPGAIN is taken as linear in output voltage, 190 for the 10 V full scale
+ * (52.6 mV per step; the power-on 182 would then be 9.6 V). If so:
+ *
+ *   ampgain_cap   gain against   peak at digital   sine power
+ *                 the container  full scale        into 8 ohm
+ *       11          -24.7 dB        0.58 V            21 mW   (default)
+ *       23          -18.3 dB        1.21 V            92 mW
+ *       47          -12.1 dB        2.47 V           0.38 W
+ *       95           -6.0 dB        5.0 V, clipped at the battery voltage
+ *      255          no cap: the gain and the boost of the container
+ *
+ * The default is the highest value that gives at least 24 dB (12 would be
+ * 23.99). What does not depend on the gain law: with DCA = 0 the output
+ * cannot swing beyond the battery voltage, 4.4 V peak at most, which is
+ * 1.2 W of sine into 8 ohm (2.4 W for a fully clipped signal) against
+ * 6.25 W with the 10 V boost. That ceiling alone does not protect the
+ * speaker; it only bounds the damage if the gain law is not the inferred
+ * one. Until a tone has been compared by ear on the phone with and without
+ * the cap, user space must not count on the 24 dB.
+ *
+ * Read only, like the other parameters: it is set at load time
+ * (snd_soc_tfa98xx.ampgain_cap=N on the kernel command line, which Android's
+ * modprobe passes on). A value outside 0..255 is taken as the default. Raise
+ * it only when the speaker protection of the ADSP is running.
+ */
+#define TFA98XX_AMPGAIN_CAP_DEFAULT	11
+#define TFA98XX_AMPGAIN_CAP_NONE	255
+static int ampgain_cap = TFA98XX_AMPGAIN_CAP_DEFAULT;
+module_param(ampgain_cap, int, S_IRUGO);
+MODULE_PARM_DESC(ampgain_cap, "TFA9874 without speaker protection: highest AMPGAIN allowed, with the boost converter off (default 11, about -24 dB; 255 = no cap, the gain and boost of the container)");
+
 static void tfa98xx_tapdet_check_update(struct tfa98xx *tfa98xx);
 static int tfa98xx_get_fssel(unsigned int rate);
 static void tfa98xx_interrupt_enable(struct tfa98xx *tfa98xx, bool enable);
@@ -172,6 +228,31 @@ static enum tfa_error tfa98xx_tfa_start(struct tfa98xx *tfa98xx,
 		start_time = ktime_get_boottime();
 
 	err = tfa_dev_start(tfa98xx->tfa, next_profile, vstep);
+
+	/*
+	 * Output level cap (see ampgain_cap): trust what the device holds,
+	 * not what was written, and never leave the output stage enabled
+	 * without the cap. A start that failed half way is powered down
+	 * too; the caller starts again from there.
+	 */
+	if (tfa98xx->tfa->level_cap >= 0) {
+		int gain = -1, boost = -1;
+
+		if (err == tfa_error_ok) {
+			tfa_dev_read_level(tfa98xx->tfa, &gain, &boost);
+			if (gain < 0 || gain > tfa98xx->tfa->level_cap ||
+			    boost != 0) {
+				dev_err(&tfa98xx->i2c->dev,
+					"output level cap not in place: AMPGAIN=%d (at most %d), DCA=%d (must be 0)\n",
+					gain, tfa98xx->tfa->level_cap, boost);
+				err = tfa_error_device;
+			}
+		}
+		if (err != tfa_error_ok &&
+		    tfa_dev_stop(tfa98xx->tfa) != tfa_error_ok)
+			dev_err(&tfa98xx->i2c->dev,
+				"power-down after a failed start failed: the amplifier may still be on\n");
+	}
 
 	if (trace_level & 8) {
 		stop_time = ktime_get_boottime();
@@ -2239,6 +2320,27 @@ static void tfa98xx_container_loaded(const struct firmware *cont,
 			tfa98xx->flags &= ~TFA98XX_FLAG_CALIBRATION_CTL;
 	}
 
+	/* tfa_dev_probe() has just set level_cap to -1: see ampgain_cap */
+	if ((tfa98xx->tfa->rev & 0xff) == 0x74) {
+		int cap = ampgain_cap;
+
+		if (cap < 0 || cap > TFA98XX_AMPGAIN_CAP_NONE) {
+			dev_warn(tfa98xx->dev,
+				"ampgain_cap=%d is not 0..255: taking the default\n",
+				cap);
+			cap = TFA98XX_AMPGAIN_CAP_DEFAULT;
+		}
+		if (cap < TFA98XX_AMPGAIN_CAP_NONE) {
+			tfa98xx->tfa->level_cap = cap;
+			dev_info(tfa98xx->dev,
+				"output level cap: AMPGAIN at most %d, boost off\n",
+				cap);
+		} else {
+			dev_warn(tfa98xx->dev,
+				"no output level cap (ampgain_cap=255): gain and boost of the container, only safe with speaker protection\n");
+		}
+	}
+
 	tfa98xx->tfa->dev_idx = tfa_cont_get_idx(tfa98xx->tfa);
 	if (tfa98xx->tfa->dev_idx < 0) {
 		dev_err(tfa98xx->dev, "Failed to find TFA98xx @ 0x%.2x in \
@@ -2418,7 +2520,7 @@ static void tfa98xx_dsp_init(struct tfa98xx *tfa98xx)
 	bool failed = false;
 	bool reschedule = false;
 	bool sync = false;
-	int ctrl = -1, manstate = -1;
+	int ctrl = -1, manstate = -1, gain = -1, boost = -1;
 
 	if (tfa98xx->dsp_fw_state != TFA98XX_DSP_FW_OK) {
 		pr_debug("Skipping tfa_dev_start (no FW: %d)\n", tfa98xx->dsp_fw_state);
@@ -2455,13 +2557,15 @@ static void tfa98xx_dsp_init(struct tfa98xx *tfa98xx)
 			tfa98xx->dsp_init = TFA98XX_DSP_INIT_DONE;
 			/* one line per stream start, as there is one per stop */
 			tfa_dev_read_power(tfa98xx->tfa, &ctrl, &manstate);
+			tfa_dev_read_level(tfa98xx->tfa, &gain, &boost);
 			dev_info(&tfa98xx->i2c->dev,
-				"amplifier started: profile %d (%s), try %d, PWDN=%d AMPE=%d manstate=%d\n",
+				"amplifier started: profile %d (%s), try %d, PWDN=%d AMPE=%d manstate=%d, AMPGAIN=%d DCA=%d cap=%d\n",
 				tfa98xx->profile,
 				tfa_cont_profile_name(tfa98xx, tfa98xx->profile),
 				tfa98xx->init_count,
 				ctrl < 0 ? -1 : (ctrl & 0x1),
-				ctrl < 0 ? -1 : ((ctrl >> 3) & 0x1), manstate);
+				ctrl < 0 ? -1 : ((ctrl >> 3) & 0x1), manstate,
+				gain, boost, tfa98xx->tfa->level_cap);
 			/* cancel other pending init works */
 			cancel_delayed_work(&tfa98xx->init_work);
 			tfa98xx->init_count = 0;
