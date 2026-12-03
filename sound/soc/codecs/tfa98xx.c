@@ -209,6 +209,67 @@ static enum tfa_error tfa98xx_tfa_start(struct tfa98xx *tfa98xx,
 	return err;
 }
 
+/*
+ * Power the amplifier down at the end of a stream and leave one line in the
+ * log with what came of it: nothing else tells whether the output stage of
+ * a device without DSP, which has no mute, is really off. Called with
+ * dsp_lock held.
+ *
+ * A failed tfa_dev_stop() is an I2C error: it is tried once more, and if it
+ * fails again the line is an error, because the amplifier may still be
+ * enabled. ASoC mutes a back end twice when a stream closes (hw_free and
+ * close): the second call still writes the power-down, but only the first
+ * one, the one that finds the device started, reads the state and prints.
+ *
+ * The line carries the two status registers as they were before the stop
+ * (reading them clears their sticky bits, so each line covers one stream:
+ * over-current, over-temperature, under-voltage, lost clock; ffff is "not
+ * read") and PWDN, AMPE and the device manager state read back afterwards
+ * (-1 is "not read"; state 0 is power-down, and the state machine gets
+ * 10 ms to reach it).
+ */
+static void tfa98xx_power_down(struct tfa98xx *tfa98xx)
+{
+	struct tfa_device *tfa = tfa98xx->tfa;
+	bool was_up = tfa98xx->dsp_init != TFA98XX_DSP_INIT_STOPPED;
+	int flags0 = -1, flags1 = -1, ctrl = -1, manstate = -1;
+	int pwdn, ampe, tries;
+	enum tfa_error err;
+
+	if (was_up)
+		tfa_dev_read_status(tfa, &flags0, &flags1);
+
+	err = tfa_dev_stop(tfa);
+	if (err != tfa_error_ok)
+		err = tfa_dev_stop(tfa);
+	tfa98xx->dsp_init = TFA98XX_DSP_INIT_STOPPED;
+	if (err != tfa_error_ok) {
+		dev_err(&tfa98xx->i2c->dev,
+			"power-down failed (%d): the amplifier may still be on\n",
+			err);
+		return;
+	}
+	if (!was_up)
+		return;
+
+	for (tries = 0; tries < 5; tries++) {
+		tfa_dev_read_power(tfa, &ctrl, &manstate);
+		if (manstate <= 0)
+			break;
+		usleep_range(2000, 3000);
+	}
+	pwdn = ctrl < 0 ? -1 : (ctrl & 0x1);
+	ampe = ctrl < 0 ? -1 : ((ctrl >> 3) & 0x1);
+	if (pwdn == 0 || ampe == 1)
+		dev_err(&tfa98xx->i2c->dev,
+			"power-down not taken (PWDN=%d AMPE=%d manstate=%d): the amplifier may still be on\n",
+			pwdn, ampe, manstate);
+	else
+		dev_info(&tfa98xx->i2c->dev,
+			"amplifier powered down: PWDN=%d AMPE=%d manstate=%d, status before %04x %04x\n",
+			pwdn, ampe, manstate, flags0 & 0xffff, flags1 & 0xffff);
+}
+
 static int tfa98xx_input_open(struct input_dev *dev)
 {
 	struct tfa98xx *tfa98xx = input_get_drvdata(dev);
@@ -1397,8 +1458,7 @@ static int tfa98xx_set_stop_ctl(struct snd_kcontrol *kcontrol,
 				continue;
 
 			mutex_lock(&tfa98xx->dsp_lock);
-			tfa_dev_stop(tfa98xx->tfa);
-			tfa98xx->dsp_init = TFA98XX_DSP_INIT_STOPPED;
+			tfa98xx_power_down(tfa98xx);
 			mutex_unlock(&tfa98xx->dsp_lock);
 		}
 
@@ -2358,6 +2418,7 @@ static void tfa98xx_dsp_init(struct tfa98xx *tfa98xx)
 	bool failed = false;
 	bool reschedule = false;
 	bool sync = false;
+	int ctrl = -1, manstate = -1;
 
 	if (tfa98xx->dsp_fw_state != TFA98XX_DSP_FW_OK) {
 		pr_debug("Skipping tfa_dev_start (no FW: %d)\n", tfa98xx->dsp_fw_state);
@@ -2392,9 +2453,15 @@ static void tfa98xx_dsp_init(struct tfa98xx *tfa98xx)
 
 			/* Subsystem ready, tfa init complete */
 			tfa98xx->dsp_init = TFA98XX_DSP_INIT_DONE;
-			dev_dbg(&tfa98xx->i2c->dev,
-				"tfa_dev_start success (%d)\n",
-				tfa98xx->init_count);
+			/* one line per stream start, as there is one per stop */
+			tfa_dev_read_power(tfa98xx->tfa, &ctrl, &manstate);
+			dev_info(&tfa98xx->i2c->dev,
+				"amplifier started: profile %d (%s), try %d, PWDN=%d AMPE=%d manstate=%d\n",
+				tfa98xx->profile,
+				tfa_cont_profile_name(tfa98xx, tfa98xx->profile),
+				tfa98xx->init_count,
+				ctrl < 0 ? -1 : (ctrl & 0x1),
+				ctrl < 0 ? -1 : ((ctrl >> 3) & 0x1), manstate);
 			/* cancel other pending init works */
 			cancel_delayed_work(&tfa98xx->init_work);
 			tfa98xx->init_count = 0;
@@ -2717,8 +2784,7 @@ static int tfa98xx_mute(struct snd_soc_dai *dai, int mute, int stream)
 		if (tfa98xx->dsp_fw_state != TFA98XX_DSP_FW_OK)
 			return 0;
 		mutex_lock(&tfa98xx->dsp_lock);
-		tfa_dev_stop(tfa98xx->tfa);
-		tfa98xx->dsp_init = TFA98XX_DSP_INIT_STOPPED;
+		tfa98xx_power_down(tfa98xx);
 		mutex_unlock(&tfa98xx->dsp_lock);
 	} else {
 		if (stream == SNDRV_PCM_STREAM_PLAYBACK)

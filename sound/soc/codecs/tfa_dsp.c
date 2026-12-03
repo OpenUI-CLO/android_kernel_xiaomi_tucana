@@ -3239,6 +3239,43 @@ enum tfa_error tfa_dev_stop(struct tfa_device *tfa)
 	return (enum tfa_error)err;
 }
 
+void tfa_dev_read_power(struct tfa_device *tfa, int *sysctrl0, int *manstate)
+{
+	*sysctrl0 = -1;
+	*manstate = -1;
+
+	if (tfa->tfa_family != 2)
+		return;
+
+	*sysctrl0 = tfa_read_reg(tfa, TFA2_BF_PWDN);
+	if (*sysctrl0 < 0)
+		*sysctrl0 = -1;
+
+	if (is_94_N2_device(tfa))
+		*manstate = tfa_get_bf(tfa, TFA9894N2_BF_MANSTATE);
+	else
+		*manstate = tfa_get_bf(tfa, TFA2_BF_MANSTATE);
+	if (*manstate < 0)
+		*manstate = -1;
+}
+
+void tfa_dev_read_status(struct tfa_device *tfa, int *flags0, int *flags1)
+{
+	*flags0 = -1;
+	*flags1 = -1;
+
+	if (tfa->tfa_family != 2)
+		return;
+
+	/* the registers that hold VDDS (0x10) and TDMERR (0x11) */
+	*flags0 = tfa_read_reg(tfa, TFA2_BF_VDDS);
+	if (*flags0 < 0)
+		*flags0 = -1;
+	*flags1 = tfa_read_reg(tfa, TFA2_BF_TDMERR);
+	if (*flags1 < 0)
+		*flags1 = -1;
+}
+
 /*
  *  int registers and coldboot dsp
  */
