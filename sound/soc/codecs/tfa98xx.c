@@ -302,6 +302,11 @@ static enum tfa_error tfa98xx_tfa_start(struct tfa98xx *tfa98xx,
  * close): the second call still writes the power-down, but only the first
  * one, the one that finds the device started, reads the state and prints.
  *
+ * "amplifier powered down" is only said after a start that completed, so
+ * that every such line has its "amplifier started" before it. After a start
+ * that was asked for and did not complete (failed, or still pending) the
+ * power-down is written and read back all the same, with a line of its own.
+ *
  * The line carries the two status registers as they were before the stop
  * (reading them clears their sticky bits, so each line covers one stream:
  * over-current, over-temperature, under-voltage, lost clock; ffff is "not
@@ -312,7 +317,12 @@ static enum tfa_error tfa98xx_tfa_start(struct tfa98xx *tfa98xx,
 static void tfa98xx_power_down(struct tfa98xx *tfa98xx)
 {
 	struct tfa_device *tfa = tfa98xx->tfa;
-	bool was_up = tfa98xx->dsp_init != TFA98XX_DSP_INIT_STOPPED;
+	int state = tfa98xx->dsp_init;
+	bool was_up = state == TFA98XX_DSP_INIT_DONE ||
+		      state == TFA98XX_DSP_INIT_RECOVER ||
+		      state == TFA98XX_DSP_INIT_INVALIDATED;
+	bool tried = state == TFA98XX_DSP_INIT_FAIL ||
+		     state == TFA98XX_DSP_INIT_PENDING;
 	int flags0 = -1, flags1 = -1, ctrl = -1, manstate = -1;
 	int pwdn, ampe, tries;
 	enum tfa_error err;
@@ -330,7 +340,7 @@ static void tfa98xx_power_down(struct tfa98xx *tfa98xx)
 			err);
 		return;
 	}
-	if (!was_up)
+	if (!was_up && !tried)
 		return;
 
 	for (tries = 0; tries < 5; tries++) {
@@ -345,10 +355,14 @@ static void tfa98xx_power_down(struct tfa98xx *tfa98xx)
 		dev_err(&tfa98xx->i2c->dev,
 			"power-down not taken (PWDN=%d AMPE=%d manstate=%d): the amplifier may still be on\n",
 			pwdn, ampe, manstate);
-	else
+	else if (was_up)
 		dev_info(&tfa98xx->i2c->dev,
 			"amplifier powered down: PWDN=%d AMPE=%d manstate=%d, status before %04x %04x\n",
 			pwdn, ampe, manstate, flags0 & 0xffff, flags1 & 0xffff);
+	else
+		dev_info(&tfa98xx->i2c->dev,
+			"power-down after a start that did not complete (state %d): PWDN=%d AMPE=%d manstate=%d\n",
+			state, pwdn, ampe, manstate);
 }
 
 static int tfa98xx_input_open(struct input_dev *dev)
