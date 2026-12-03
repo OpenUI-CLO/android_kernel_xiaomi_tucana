@@ -754,8 +754,10 @@ static ssize_t tfa98xx_dbgfs_rpc_send(struct file *file,
 	}
 	msg_file->size = count;
 
-	if (copy_from_user(msg_file->data, user_buf, count))
+	if (copy_from_user(msg_file->data, user_buf, count)) {
+		kfree(msg_file);
 		return -EFAULT;
+	}
 
 	mutex_lock(&tfa98xx->dsp_lock);
 	if ((msg_file->data[0] == 'M') && (msg_file->data[1] == 'G')) {
@@ -876,23 +878,29 @@ static void tfa98xx_debug_init(struct tfa98xx *tfa98xx,
 
 	scnprintf(name, MAX_CONTROL_NAME, "%s-%x", i2c->name, i2c->addr);
 	tfa98xx->dbg_dir = debugfs_create_dir(name, NULL);
-	debugfs_create_file("OTC", S_IRUGO | S_IWUGO, tfa98xx->dbg_dir,
+	/*
+	 * Root only, to read as well as to write: writing these files
+	 * programs the MTP, starts the amplifier or sends raw DSP messages,
+	 * and reading "R" (and writing "calibrate") runs a speaker
+	 * calibration.
+	 */
+	debugfs_create_file("OTC", S_IRUSR | S_IWUSR, tfa98xx->dbg_dir,
 		i2c, &tfa98xx_dbgfs_calib_otc_fops);
-	debugfs_create_file("MTPEX", S_IRUGO | S_IWUGO, tfa98xx->dbg_dir,
+	debugfs_create_file("MTPEX", S_IRUSR | S_IWUSR, tfa98xx->dbg_dir,
 		i2c, &tfa98xx_dbgfs_calib_mtpex_fops);
-	debugfs_create_file("TEMP", S_IRUGO | S_IWUGO, tfa98xx->dbg_dir,
+	debugfs_create_file("TEMP", S_IRUSR | S_IWUSR, tfa98xx->dbg_dir,
 		i2c, &tfa98xx_dbgfs_calib_temp_fops);
-	debugfs_create_file("calibrate", S_IRUGO | S_IWUGO, tfa98xx->dbg_dir,
+	debugfs_create_file("calibrate", S_IRUSR | S_IWUSR, tfa98xx->dbg_dir,
 		i2c, &tfa98xx_dbgfs_calib_start_fops);
-	debugfs_create_file("R", S_IRUGO, tfa98xx->dbg_dir,
+	debugfs_create_file("R", S_IRUSR, tfa98xx->dbg_dir,
 		i2c, &tfa98xx_dbgfs_r_fops);
 	debugfs_create_file("version", S_IRUGO, tfa98xx->dbg_dir,
 		i2c, &tfa98xx_dbgfs_version_fops);
-	debugfs_create_file("dsp-state", S_IRUGO | S_IWUGO, tfa98xx->dbg_dir,
+	debugfs_create_file("dsp-state", S_IRUSR | S_IWUSR, tfa98xx->dbg_dir,
 		i2c, &tfa98xx_dbgfs_dsp_state_fops);
-	debugfs_create_file("fw-state", S_IRUGO | S_IWUGO, tfa98xx->dbg_dir,
+	debugfs_create_file("fw-state", S_IRUSR | S_IWUSR, tfa98xx->dbg_dir,
 		i2c, &tfa98xx_dbgfs_fw_state_fops);
-	debugfs_create_file("rpc", S_IRUGO | S_IWUGO, tfa98xx->dbg_dir,
+	debugfs_create_file("rpc", S_IRUSR | S_IWUSR, tfa98xx->dbg_dir,
 		i2c, &tfa98xx_dbgfs_rpc_fops);
 
 	if (tfa98xx->flags & TFA98XX_FLAG_SAAM_AVAILABLE) {
@@ -1865,6 +1873,7 @@ enum Tfa98xx_Error tfa98xx_read_data(struct tfa_device *tfa,
 
 	if (tfa == NULL) {
 		pr_err("No device available\n");
+		kfree(reg_buf);
 		return Tfa98xx_Error_Fail;
 	}
 
@@ -3132,6 +3141,8 @@ static int tfa98xx_i2c_probe(struct i2c_client *i2c,
 		if (ret != 0) {
 			dev_err(&i2c->dev, "Failed to request IRQ %d: %d\n",
 				gpio_to_irq(tfa98xx->irq_gpio), ret);
+			/* do not leave a codec registered on freed memory */
+			snd_soc_unregister_codec(&i2c->dev);
 			return ret;
 		}
 	} else {
@@ -3257,10 +3268,14 @@ static int __init tfa98xx_i2c_init(void)
 		NULL); /* Object constructor */
 	if (!tfa98xx_cache) {
 		pr_err("tfa98xx can't create memory pool\n");
-		ret = -ENOMEM;
+		return -ENOMEM;
 	}
 
 	ret = i2c_add_driver(&tfa98xx_i2c_driver);
+	if (ret) {
+		kmem_cache_destroy(tfa98xx_cache);
+		tfa98xx_cache = NULL;
+	}
 
 	return ret;
 }
