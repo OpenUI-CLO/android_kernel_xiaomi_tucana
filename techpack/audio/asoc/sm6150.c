@@ -14,6 +14,8 @@
 #include <linux/clk.h>
 #include <linux/delay.h>
 #include <linux/gpio.h>
+#include <linux/i2c.h>
+#include <linux/of.h>
 #include <linux/of_gpio.h>
 #include <linux/platform_device.h>
 #include <linux/slab.h>
@@ -8304,6 +8306,88 @@ static const struct of_device_id sm6150_asoc_machine_of_match[]  = {
 	{},
 };
 
+/*
+ * Speaker amplifier on PRI_MI2S_RX (tucana: NXP TFA9874, nxp,tfa98xx node).
+ *
+ * The back end takes the amplifier as its codec only if the I2C device of
+ * that node has a driver bound when the card is put together; otherwise
+ * it keeps the stub codec of the template. A missing module, a failed
+ * probe of the amplifier or a board without the node therefore never
+ * stops the card from registering nor leaves it deferring for ever.
+ * tfa_force_stub=1 keeps the stub codec whatever the amplifier does.
+ */
+static bool tfa_force_stub;
+module_param(tfa_force_stub, bool, 0444);
+MODULE_PARM_DESC(tfa_force_stub,
+	"keep the stub codec on PRI_MI2S_RX even if the TFA98xx amplifier is there");
+
+/* what was decided, for one log line once the card registers */
+static char msm_pri_mi2s_rx_codec_msg[160];
+
+/* link is the card's own copy of the PRI_MI2S_RX entry, not the template */
+static void msm_pri_mi2s_rx_pick_codec(struct device *dev,
+				       struct snd_soc_dai_link *link)
+{
+	struct device_node *np;
+	struct i2c_client *client;
+	const char *why = NULL;
+	char *codec_name = NULL, *dai_name = NULL;
+
+	msm_pri_mi2s_rx_codec_msg[0] = '\0';
+
+	np = of_find_compatible_node(NULL, NULL, "nxp,tfa98xx");
+	if (!np)
+		return;
+
+	if (!of_device_is_available(np)) {
+		why = "nxp,tfa98xx node disabled";
+		goto out;
+	}
+	if (tfa_force_stub) {
+		why = "tfa_force_stub=1";
+		goto out;
+	}
+
+	client = of_find_i2c_device_by_node(np);
+	if (!client) {
+		why = "no I2C device for the nxp,tfa98xx node";
+		goto out;
+	}
+
+	/* the lock keeps a probe in progress from looking like a bound driver */
+	device_lock(&client->dev);
+	if (client->dev.driver) {
+		/* the names soc-core and the driver give to an I2C codec */
+		codec_name = devm_kasprintf(dev, GFP_KERNEL, "%s.%s",
+					    client->dev.driver->name,
+					    dev_name(&client->dev));
+		dai_name = devm_kasprintf(dev, GFP_KERNEL,
+					  "tfa98xx-aif-%x-%x",
+					  client->adapter->nr, client->addr);
+		if (!codec_name || !dai_name)
+			why = "out of memory";
+	} else {
+		why = "no driver bound to the amplifier: module not loaded or probe failed";
+	}
+	device_unlock(&client->dev);
+	put_device(&client->dev);
+
+out:
+	of_node_put(np);
+	if (why) {
+		scnprintf(msm_pri_mi2s_rx_codec_msg,
+			  sizeof(msm_pri_mi2s_rx_codec_msg),
+			  "stub (%s): the speaker will not sound", why);
+		return;
+	}
+
+	link->codec_name = codec_name;
+	link->codec_dai_name = dai_name;
+	scnprintf(msm_pri_mi2s_rx_codec_msg,
+		  sizeof(msm_pri_mi2s_rx_codec_msg),
+		  "%s, dai %s", codec_name, dai_name);
+}
+
 static struct snd_soc_card *populate_snd_card_dailinks(struct device *dev)
 {
 	struct snd_soc_card *card = NULL;
@@ -8456,6 +8540,9 @@ static struct snd_soc_card *populate_snd_card_dailinks(struct device *dev)
 				memcpy(msm_sm6150_dai_links + total_links,
 					msm_mi2s_be_dai_links,
 					sizeof(msm_mi2s_be_dai_links));
+				/* entry 0 of the copy is PRI_MI2S_RX */
+				msm_pri_mi2s_rx_pick_codec(dev,
+					msm_sm6150_dai_links + total_links);
 				total_links +=
 					ARRAY_SIZE(msm_mi2s_be_dai_links);
 			}
@@ -9166,6 +9253,9 @@ static int msm_asoc_machine_probe(struct platform_device *pdev)
 		goto err;
 	}
 	dev_info(&pdev->dev, "Sound card %s registered\n", card->name);
+	if (msm_pri_mi2s_rx_codec_msg[0])
+		dev_info(&pdev->dev, "PRI_MI2S_RX codec: %s\n",
+			 msm_pri_mi2s_rx_codec_msg);
 
 	pdata->hph_en1_gpio = of_get_named_gpio(pdev->dev.of_node,
 						"qcom,hph-en1-gpio", 0);
