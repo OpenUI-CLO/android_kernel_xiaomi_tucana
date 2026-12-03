@@ -344,6 +344,18 @@ static void tfa98xx_inputdev_unregister(struct tfa98xx *tfa98xx)
 }
 
 #ifdef CONFIG_DEBUG_FS
+/*
+ * The debugfs files exist from the I2C probe on, but tfa->dev_ops (the
+ * register access functions) and tfa->cnt are only filled in when the
+ * container file has loaded, and the work queue when the codec has
+ * probed. Until then, or if that failed, the files that touch the
+ * device must not be served: they would call through NULL pointers.
+ */
+static bool tfa98xx_dbgfs_ready(struct tfa98xx *tfa98xx)
+{
+	return tfa98xx->tfa && tfa98xx->dsp_fw_state == TFA98XX_DSP_FW_OK;
+}
+
 /* OTC reporting
  * Returns the MTP0 OTC bit value
  */
@@ -352,6 +364,9 @@ static int tfa98xx_dbgfs_otc_get(void *data, u64 *val)
 	struct i2c_client *i2c = (struct i2c_client *)data;
 	struct tfa98xx *tfa98xx = i2c_get_clientdata(i2c);
 	int value;
+
+	if (!tfa98xx_dbgfs_ready(tfa98xx))
+		return -ENODEV;
 
 	mutex_lock(&tfa98xx->dsp_lock);
 	value = tfa_dev_mtp_get(tfa98xx->tfa, TFA_MTP_OTC);
@@ -373,6 +388,9 @@ static int tfa98xx_dbgfs_otc_set(void *data, u64 val)
 	struct i2c_client *i2c = (struct i2c_client *)data;
 	struct tfa98xx *tfa98xx = i2c_get_clientdata(i2c);
 	enum tfa_error err;
+
+	if (!tfa98xx_dbgfs_ready(tfa98xx))
+		return -ENODEV;
 
 	if (val != 0 && val != 1) {
 		pr_err("[0x%x] Unexpected value %llu\n", tfa98xx->i2c->addr, val);
@@ -399,6 +417,9 @@ static int tfa98xx_dbgfs_mtpex_get(void *data, u64 *val)
 	struct tfa98xx *tfa98xx = i2c_get_clientdata(i2c);
 	int value;
 
+	if (!tfa98xx_dbgfs_ready(tfa98xx))
+		return -ENODEV;
+
 	mutex_lock(&tfa98xx->dsp_lock);
 	value = tfa_dev_mtp_get(tfa98xx->tfa, TFA_MTP_EX);
 	mutex_unlock(&tfa98xx->dsp_lock);
@@ -420,6 +441,9 @@ static int tfa98xx_dbgfs_mtpex_set(void *data, u64 val)
 	struct i2c_client *i2c = (struct i2c_client *)data;
 	struct tfa98xx *tfa98xx = i2c_get_clientdata(i2c);
 	enum tfa_error err;
+
+	if (!tfa98xx_dbgfs_ready(tfa98xx))
+		return -ENODEV;
 
 	if (val != 0) {
 		pr_err("[0x%x] Can only clear MTPEX (0 value expected)\n", tfa98xx->i2c->addr);
@@ -445,6 +469,9 @@ static int tfa98xx_dbgfs_temp_get(void *data, u64 *val)
 	struct i2c_client *i2c = (struct i2c_client *)data;
 	struct tfa98xx *tfa98xx = i2c_get_clientdata(i2c);
 
+	if (!tfa98xx_dbgfs_ready(tfa98xx))
+		return -ENODEV;
+
 	mutex_lock(&tfa98xx->dsp_lock);
 	*val = tfa98xx_get_exttemp(tfa98xx->tfa);
 	mutex_unlock(&tfa98xx->dsp_lock);
@@ -458,6 +485,9 @@ static int tfa98xx_dbgfs_temp_set(void *data, u64 val)
 {
 	struct i2c_client *i2c = (struct i2c_client *)data;
 	struct tfa98xx *tfa98xx = i2c_get_clientdata(i2c);
+
+	if (!tfa98xx_dbgfs_ready(tfa98xx))
+		return -ENODEV;
 
 	mutex_lock(&tfa98xx->dsp_lock);
 	tfa98xx_set_exttemp(tfa98xx->tfa, (short)val);
@@ -478,6 +508,9 @@ static ssize_t tfa98xx_dbgfs_start_set(struct file *file,
 	char buf[32];
 	const char ref[] = "please calibrate now";
 	int buf_size, cal_profile = 0;
+
+	if (!tfa98xx_dbgfs_ready(tfa98xx))
+		return -ENODEV;
 
 	/* check string length, and account for eol */
 	if (count > sizeof(ref) + 1 || count < (sizeof(ref) - 1))
@@ -526,6 +559,9 @@ static ssize_t tfa98xx_dbgfs_r_read(struct file *file,
 	char *str;
 	uint16_t status;
 	int ret;
+
+	if (!tfa98xx_dbgfs_ready(tfa98xx))
+		return -ENODEV;
 
 	mutex_lock(&tfa98xx->dsp_lock);
 
@@ -639,6 +675,9 @@ static ssize_t tfa98xx_dbgfs_dsp_state_set(struct file *file,
 	const char mon_stop_cmd[] = "monitor stop";
 	int buf_size;
 
+	if (!tfa98xx_dbgfs_ready(tfa98xx))
+		return -ENODEV;
+
 	buf_size = min(count, (size_t)(sizeof(buf) - 1));
 	if (copy_from_user(buf, user_buf, buf_size))
 		return -EFAULT;
@@ -711,7 +750,7 @@ static ssize_t tfa98xx_dbgfs_rpc_read(struct file *file,
 	uint8_t *buffer;
 	enum Tfa98xx_Error error;
 
-	if (tfa98xx->tfa == NULL) {
+	if (!tfa98xx_dbgfs_ready(tfa98xx)) {
 		pr_debug("[0x%x] dsp is not available\n", tfa98xx->i2c->addr);
 		return -ENODEV;
 	}
@@ -753,7 +792,7 @@ static ssize_t tfa98xx_dbgfs_rpc_send(struct file *file,
 	enum Tfa98xx_Error error;
 	int err = 0;
 
-	if (tfa98xx->tfa == NULL) {
+	if (!tfa98xx_dbgfs_ready(tfa98xx)) {
 		pr_debug("[0x%x] dsp is not available\n", tfa98xx->i2c->addr);
 		return -ENODEV;
 	}
