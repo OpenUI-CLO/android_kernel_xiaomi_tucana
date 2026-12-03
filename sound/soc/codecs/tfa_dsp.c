@@ -3249,7 +3249,15 @@ enum tfa_error tfa_dev_start(struct tfa_device *tfa, int next_profile, int vstep
 		if (err != Tfa98xx_Error_Ok)
 			goto error_exit;
 
-		/* the new profile may have set the gain and the boost again */
+		/*
+		 * The new profile may have set the gain and the boost again.
+		 * Known gap: the profile above is written with the output
+		 * stage already enabled, so DCA = 1 of a profile would be in
+		 * force until this line. It cannot happen with the container
+		 * of tucana (one profile only). A container with more than
+		 * one needs DCA and AMPGAIN filtered out of what the profile
+		 * writes while level_cap >= 0, not this.
+		 */
 		err = tfa_level_cap_apply(tfa);
 		if (err != Tfa98xx_Error_Ok)
 			goto error_exit;
