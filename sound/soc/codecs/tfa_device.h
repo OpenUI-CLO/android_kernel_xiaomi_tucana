@@ -143,6 +143,7 @@ struct tfa_device {
 	int convert_dsp32; /**< convert 24 bit DSP messages to 32 bit */
 	int sync_iv_delay; /**< synchronize I/V delay at cold start */
 	int is_probus_device; /**< probus device: device without internal DSP */
+	int level_cap; /**< TFA9874: highest AMPGAIN allowed, with the boost off; negative: no cap */
 	int advance_keys_handling;
 	int needs_reset; /**< add the reset trigger for SetAlgoParams and SetMBDrc commands */
 	struct kmem_cache *cachep;	/**< Memory allocator handle */
@@ -201,6 +202,29 @@ enum tfa_error tfa_dev_start(struct tfa_device *tfa, int profile, int vstep);
  *  @return tfa_error enum
  */
 enum tfa_error tfa_dev_stop(struct tfa_device *tfa);
+
+/**
+ * Raw power state of a TFA2 device, for the log lines of the driver: the
+ * SYS_CONTROL0 register (PWDN is bit 0, AMPE is bit 3) and the device
+ * manager state (0 is power-down, 9 is operating). Each one is -1 when it
+ * cannot be read or the device is of another family.
+ */
+void tfa_dev_read_power(struct tfa_device *tfa, int *sysctrl0, int *manstate);
+
+/**
+ * Raw STATUS_FLAGS0 and STATUS_FLAGS1 of a TFA2 device, -1 when they cannot
+ * be read or the device is of another family. Reading them clears their
+ * sticky bits.
+ */
+void tfa_dev_read_status(struct tfa_device *tfa, int *flags0, int *flags1);
+
+/**
+ * The two fields that the output level cap of a TFA9874 sets (see
+ * tfa->level_cap), read back from the device: AMPGAIN and DCA (1: boost
+ * converter active). Each one is -1 when it cannot be read or the device
+ * is not a TFA9874.
+ */
+void tfa_dev_read_level(struct tfa_device *tfa, int *ampgain, int *boost);
 
 /**
  * This interface allows a device/type independent fine grained control of the
