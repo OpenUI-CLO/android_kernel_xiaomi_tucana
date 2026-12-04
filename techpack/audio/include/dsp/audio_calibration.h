@@ -38,4 +38,17 @@ struct audio_cal_reg {
 int audio_cal_register(int num_cal_types, struct audio_cal_reg *reg_data);
 int audio_cal_deregister(int num_cal_types, struct audio_cal_reg *reg_data);
 
+/*
+ * OpenUI (h4-3c2): which calibration types /dev/msm_audio_cal lets through
+ * in this boot (the "cut"), to try the ACDB of MIUI piece by piece. The
+ * texts are the values of the mixer control "OpenUI ACDB Cut"
+ * (msm-pcm-routing-v2.c), in this order; index 0, "full", lets all through.
+ * The first cut set, or "full" at the first calibration when none was set
+ * before, stays until the phone reboots.
+ */
+#define AUDIO_CAL_OPENUI_CUT_NUM 8
+extern const char * const audio_cal_openui_cut_texts[AUDIO_CAL_OPENUI_CUT_NUM];
+int audio_cal_openui_set_cut(unsigned int cut);
+unsigned int audio_cal_openui_get_cut(void);
+
 #endif

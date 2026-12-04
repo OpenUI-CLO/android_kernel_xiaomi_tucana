@@ -16,6 +16,7 @@
 #include <linux/miscdevice.h>
 #include <linux/uaccess.h>
 #include <linux/mutex.h>
+#include <linux/bitops.h>
 #include <linux/msm_ion.h>
 #include <dsp/msm_audio_ion.h>
 #include <dsp/audio_calibration.h>
@@ -34,6 +35,146 @@ struct audio_cal_info {
 };
 
 static struct audio_cal_info	audio_cal;
+
+/*
+ * OpenUI (h4-3c2): cut of the ACDB.
+ *
+ * With the ACDB of MIUI (h4-3c) the first stream of the boot hung the ADSP
+ * at ADM_CMD_MATRIX_MAP, and the loader hands everything for a device in one
+ * call: the HAL cannot leave out part of it. This is the one place every
+ * calibration from user space goes through (the compat ioctl too), so the
+ * variants of the test are made here: a dropped type is answered 0 for
+ * ALLOCATE, DEALLOCATE, PREPARE, SET and POST and never reaches its driver,
+ * so nothing of it is mapped, kept or sent to the ADSP, and the driver
+ * behaves as if the ACDB had none (AFE port on the default topology of the
+ * ADSP, COPP NULL_COPP_TOPOLOGY, POPP DEFAULT_POPP_TOPOLOGY). GET is let
+ * through: the driver answers with what it has. A cut can only take
+ * calibration away, never add any.
+ *
+ * The audio HAL sets the cut through the mixer control "OpenUI ACDB Cut"
+ * before it opens the loader. The first cut set, or "full" at the first
+ * calibration when none was set, is kept until the phone reboots: what the
+ * kernel and the ADSP already hold does not go away with the HAL process.
+ */
+#define OPENUI_CAL(t)		BIT_ULL(t)
+#define OPENUI_CAL_ALL		(BIT_ULL(MAX_CAL_TYPES) - 1)
+#define OPENUI_CAL_AFE		(OPENUI_CAL(AFE_COMMON_RX_CAL_TYPE) | \
+				 OPENUI_CAL(AFE_COMMON_TX_CAL_TYPE) | \
+				 OPENUI_CAL(AFE_TOPOLOGY_CAL_TYPE) | \
+				 OPENUI_CAL(AFE_CUST_TOPOLOGY_CAL_TYPE))
+#define OPENUI_CAL_ADM		(OPENUI_CAL(ADM_TOPOLOGY_CAL_TYPE) | \
+				 OPENUI_CAL(ADM_CUST_TOPOLOGY_CAL_TYPE) | \
+				 OPENUI_CAL(ADM_AUDPROC_CAL_TYPE) | \
+				 OPENUI_CAL(ADM_AUDVOL_CAL_TYPE))
+#define OPENUI_CAL_ASM		(OPENUI_CAL(ASM_TOPOLOGY_CAL_TYPE) | \
+				 OPENUI_CAL(ASM_CUST_TOPOLOGY_CAL_TYPE) | \
+				 OPENUI_CAL(ASM_AUDSTRM_CAL_TYPE))
+#define OPENUI_CAL_CUSTOM	(OPENUI_CAL(ADM_CUST_TOPOLOGY_CAL_TYPE) | \
+				 OPENUI_CAL(ASM_CUST_TOPOLOGY_CAL_TYPE) | \
+				 OPENUI_CAL(AFE_CUST_TOPOLOGY_CAL_TYPE) | \
+				 OPENUI_CAL(LSM_CUST_TOPOLOGY_CAL_TYPE) | \
+				 OPENUI_CAL(CORE_CUSTOM_TOPOLOGIES_CAL_TYPE))
+/* What every "only_" variant keeps: the meta info and the shared custom topologies. */
+#define OPENUI_CAL_SHARED	(OPENUI_CAL(AUDIO_CORE_METAINFO_CAL_TYPE) | \
+				 OPENUI_CAL(CORE_CUSTOM_TOPOLOGIES_CAL_TYPE))
+
+const char * const audio_cal_openui_cut_texts[AUDIO_CAL_OPENUI_CUT_NUM] = {
+	"full", "nothing", "no_afe", "no_adm", "no_asm", "no_custom",
+	"only_afe", "only_adm",
+};
+EXPORT_SYMBOL(audio_cal_openui_cut_texts);
+
+/* Calibration types dropped by each cut, bit n = cal_type n. */
+static const u64 openui_cut_masks[AUDIO_CAL_OPENUI_CUT_NUM] = {
+	0,							/* full */
+	OPENUI_CAL_ALL,						/* nothing */
+	OPENUI_CAL_AFE,						/* no_afe */
+	OPENUI_CAL_ADM,						/* no_adm */
+	OPENUI_CAL_ASM,						/* no_asm */
+	OPENUI_CAL_CUSTOM,					/* no_custom */
+	OPENUI_CAL_ALL & ~(OPENUI_CAL_AFE |
+			   OPENUI_CAL(AFE_HW_DELAY_CAL_TYPE) |
+			   OPENUI_CAL_SHARED),			/* only_afe */
+	OPENUI_CAL_ALL & ~(OPENUI_CAL_ADM | OPENUI_CAL_SHARED),	/* only_adm */
+};
+
+static DEFINE_MUTEX(openui_cut_lock);
+static bool openui_cut_latched;
+static unsigned int openui_cut;
+static u64 openui_cut_said_dropped;
+static u64 openui_cut_said_passed;
+
+/* openui_cut_lock held */
+static void openui_cut_latch(unsigned int cut, const char *who)
+{
+	openui_cut = cut;
+	openui_cut_latched = true;
+	pr_info("openui_cal: cut %s latched (%s): cal types 0x%llx dropped until the phone reboots\n",
+		audio_cal_openui_cut_texts[cut], who, openui_cut_masks[cut]);
+}
+
+/**
+ * audio_cal_openui_set_cut - choose the cut of the ACDB for this boot
+ * @cut: index in audio_cal_openui_cut_texts
+ *
+ * Returns 0 when @cut is in force (now or already), -EBUSY when another
+ * cut is, -EINVAL when @cut is not one.
+ */
+int audio_cal_openui_set_cut(unsigned int cut)
+{
+	int ret = 0;
+
+	if (cut >= AUDIO_CAL_OPENUI_CUT_NUM)
+		return -EINVAL;
+	mutex_lock(&openui_cut_lock);
+	if (!openui_cut_latched) {
+		openui_cut_latch(cut, "set by the audio HAL");
+	} else if (openui_cut != cut) {
+		pr_err("openui_cal: cut %s refused: %s is in force until the phone reboots\n",
+		       audio_cal_openui_cut_texts[cut],
+		       audio_cal_openui_cut_texts[openui_cut]);
+		ret = -EBUSY;
+	}
+	mutex_unlock(&openui_cut_lock);
+	return ret;
+}
+EXPORT_SYMBOL(audio_cal_openui_set_cut);
+
+/* The cut in force, "full" (0) while none is. */
+unsigned int audio_cal_openui_get_cut(void)
+{
+	unsigned int cut;
+
+	mutex_lock(&openui_cut_lock);
+	cut = openui_cut_latched ? openui_cut : 0;
+	mutex_unlock(&openui_cut_lock);
+	return cut;
+}
+EXPORT_SYMBOL(audio_cal_openui_get_cut);
+
+/* True when this command on this type must not reach the drivers. */
+static bool openui_cut_drops(unsigned int cmd, int32_t cal_type)
+{
+	const u64 bit = BIT_ULL(cal_type);
+	bool drop;
+
+	mutex_lock(&openui_cut_lock);
+	if (!openui_cut_latched)
+		openui_cut_latch(0, "no cut set before the first calibration");
+	drop = (cmd != AUDIO_GET_CALIBRATION) &&
+	       (openui_cut_masks[openui_cut] & bit);
+	if (drop && !(openui_cut_said_dropped & bit)) {
+		openui_cut_said_dropped |= bit;
+		pr_info("openui_cal: cal_type %d dropped (cut %s), not handed to the drivers\n",
+			cal_type, audio_cal_openui_cut_texts[openui_cut]);
+	} else if (!drop && !(openui_cut_said_passed & bit)) {
+		openui_cut_said_passed |= bit;
+		pr_info("openui_cal: cal_type %d passed (cut %s)\n",
+			cal_type, audio_cal_openui_cut_texts[openui_cut]);
+	}
+	mutex_unlock(&openui_cut_lock);
+	return drop;
+}
 
 
 static bool callbacks_are_equal(struct audio_cal_callbacks *callback1,
@@ -468,6 +609,11 @@ static long audio_cal_shared_ioctl(struct file *file, unsigned int cmd,
 		goto done;
 	}
 
+	/* OpenUI (h4-3c2): the cut of the ACDB, see openui_cut_drops(). */
+	if (openui_cut_drops(cmd, data->hdr.cal_type)) {
+		ret = 0;
+		goto done;
+	}
 
 	mutex_lock(&audio_cal.cal_mutex[data->hdr.cal_type]);
 
@@ -599,6 +745,7 @@ int __init audio_cal_init(void)
 
 	pr_debug("%s\n", __func__);
 
+	BUILD_BUG_ON(MAX_CAL_TYPES >= 64);
 	cal_utils_init();
 	memset(&audio_cal, 0, sizeof(audio_cal));
 	mutex_init(&audio_cal.common_lock);
