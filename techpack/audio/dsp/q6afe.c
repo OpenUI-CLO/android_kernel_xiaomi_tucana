@@ -2161,6 +2161,13 @@ static int afe_send_port_topology_id(u16 port_id)
 done:
 	pr_debug("%s: AFE set topology id 0x%x  enable for port 0x%x ret %d\n",
 			__func__, topology_id, port_id, ret);
+	/* OpenUI (h4-3c2): what the port runs, one line per port start. */
+	if (!topology_id)
+		pr_info("openui: afe port 0x%x topology none (ADSP default)\n",
+			port_id);
+	else
+		pr_info("openui: afe port 0x%x topology 0x%x%s\n", port_id,
+			topology_id, ret ? " NOT set" : "");
 	return ret;
 
 }

@@ -10846,6 +10846,10 @@ unlock:
 done:
 	pr_debug("%s: Using topology %d app_type %d\n", __func__,
 			cal_info->topology_id, cal_info->app_type);
+	/* OpenUI (h4-3c2): what the stream runs, one line per stream open. */
+	pr_info("openui: asm topology 0x%x app_type 0x%x%s\n",
+		cal_info->topology_id, cal_info->app_type,
+		cal_info->topology_id == DEFAULT_POPP_TOPOLOGY ? " (default)" : "");
 
 	return 0;
 }

@@ -39,6 +39,7 @@
 #include <dsp/q6core.h>
 #include <dsp/q6common.h>
 #include <dsp/audio_cal_utils.h>
+#include <dsp/audio_calibration.h>
 
 #include "msm-pcm-routing-v2.h"
 #include "msm-pcm-routing-devdep.h"
@@ -1161,6 +1162,10 @@ static int msm_routing_get_adm_topology(int fedai_id, int session_type,
 	}
 done:
 	pr_debug("%s: Using topology %d\n", __func__, topology);
+	/* OpenUI (h4-3c2): what the COPP runs, one line per COPP asked for. */
+	pr_info("openui: adm topology 0x%x%s fe %d be %d app_type 0x%x acdb %d\n",
+		topology, topology == NULL_COPP_TOPOLOGY ? " (null)" : "",
+		fedai_id, be_id, app_type, acdb_dev_id);
 	return topology;
 }
 
@@ -24288,6 +24293,34 @@ static const struct snd_kcontrol_new aptx_dec_license_controls[] = {
 	msm_aptx_dec_license_control_put),
 };
 
+/*
+ * OpenUI (h4-3c2): "OpenUI ACDB Cut", the calibration types that
+ * /dev/msm_audio_cal lets through in this boot (audio_calibration.c). The
+ * audio HAL sets it once, before it opens the ACDB loader; a different
+ * value after the first one fails with -EBUSY until the phone reboots.
+ */
+static int msm_routing_openui_acdb_cut_get(struct snd_kcontrol *kcontrol,
+					   struct snd_ctl_elem_value *ucontrol)
+{
+	ucontrol->value.enumerated.item[0] = audio_cal_openui_get_cut();
+	return 0;
+}
+
+static int msm_routing_openui_acdb_cut_put(struct snd_kcontrol *kcontrol,
+					   struct snd_ctl_elem_value *ucontrol)
+{
+	return audio_cal_openui_set_cut(ucontrol->value.enumerated.item[0]);
+}
+
+static const struct soc_enum msm_routing_openui_acdb_cut_enum =
+	SOC_ENUM_SINGLE_EXT(AUDIO_CAL_OPENUI_CUT_NUM, audio_cal_openui_cut_texts);
+
+static const struct snd_kcontrol_new openui_acdb_cut_controls[] = {
+	SOC_ENUM_EXT("OpenUI ACDB Cut", msm_routing_openui_acdb_cut_enum,
+		     msm_routing_openui_acdb_cut_get,
+		     msm_routing_openui_acdb_cut_put),
+};
+
 static int msm_routing_put_port_chmap_mixer(struct snd_kcontrol *kcontrol,
 					    struct snd_ctl_elem_value *ucontrol)
 {
@@ -24644,6 +24677,8 @@ static int msm_routing_probe(struct snd_soc_platform *platform)
 	snd_soc_add_platform_controls(platform,
 			port_multi_channel_map_mixer_controls,
 			ARRAY_SIZE(port_multi_channel_map_mixer_controls));
+	snd_soc_add_platform_controls(platform, openui_acdb_cut_controls,
+			ARRAY_SIZE(openui_acdb_cut_controls));
 
 	return 0;
 }
