@@ -2535,6 +2535,8 @@ static void tfa98xx_dsp_init(struct tfa98xx *tfa98xx)
 	bool reschedule = false;
 	bool sync = false;
 	int ctrl = -1, manstate = -1, gain = -1, boost = -1;
+	int flags0 = -1, flags1 = -1, tries = 0;
+	struct tfa98xx *self = tfa98xx;
 
 	if (tfa98xx->dsp_fw_state != TFA98XX_DSP_FW_OK) {
 		pr_debug("Skipping tfa_dev_start (no FW: %d)\n", tfa98xx->dsp_fw_state);
@@ -2569,17 +2571,8 @@ static void tfa98xx_dsp_init(struct tfa98xx *tfa98xx)
 
 			/* Subsystem ready, tfa init complete */
 			tfa98xx->dsp_init = TFA98XX_DSP_INIT_DONE;
-			/* one line per stream start, as there is one per stop */
-			tfa_dev_read_power(tfa98xx->tfa, &ctrl, &manstate);
-			tfa_dev_read_level(tfa98xx->tfa, &gain, &boost);
-			dev_info(&tfa98xx->i2c->dev,
-				"amplifier started: profile %d (%s), try %d, PWDN=%d AMPE=%d manstate=%d, AMPGAIN=%d DCA=%d cap=%d\n",
-				tfa98xx->profile,
-				tfa_cont_profile_name(tfa98xx, tfa98xx->profile),
-				tfa98xx->init_count,
-				ctrl < 0 ? -1 : (ctrl & 0x1),
-				ctrl < 0 ? -1 : ((ctrl >> 3) & 0x1), manstate,
-				gain, boost, tfa98xx->tfa->level_cap);
+			/* for the "amplifier started" line, after the unmute */
+			tries = tfa98xx->init_count;
 			/* cancel other pending init works */
 			cancel_delayed_work(&tfa98xx->init_work);
 			tfa98xx->init_count = 0;
@@ -2624,6 +2617,32 @@ static void tfa98xx_dsp_init(struct tfa98xx *tfa98xx)
 			list_for_each_entry(tfa98xx, &tfa98xx_device_list, list) {
 				mutex_lock(&tfa98xx->dsp_lock);
 				tfa_dev_set_state(tfa98xx->tfa, TFA_STATE_UNMUTE, 0);
+
+				/*
+				 * One line per stream start, as there is one
+				 * per stop, and after the unmute: before it a
+				 * cold start still reads AMPE=0. "try" is only
+				 * known for the device of this work (-1 for
+				 * the others). The two status registers are
+				 * read too (ffff is "not read"): that clears
+				 * their sticky bits, so the "status before" of
+				 * the power-down covers the stream alone and
+				 * what the start itself raised is here.
+				 */
+				if (tfa98xx->dsp_init == TFA98XX_DSP_INIT_DONE) {
+					tfa_dev_read_power(tfa98xx->tfa, &ctrl, &manstate);
+					tfa_dev_read_level(tfa98xx->tfa, &gain, &boost);
+					tfa_dev_read_status(tfa98xx->tfa, &flags0, &flags1);
+					dev_info(&tfa98xx->i2c->dev,
+						"amplifier started: profile %d (%s), try %d, PWDN=%d AMPE=%d manstate=%d, AMPGAIN=%d DCA=%d cap=%d, status %04x %04x\n",
+						tfa98xx->profile,
+						tfa_cont_profile_name(tfa98xx, tfa98xx->profile),
+						tfa98xx == self ? tries : -1,
+						ctrl < 0 ? -1 : (ctrl & 0x1),
+						ctrl < 0 ? -1 : ((ctrl >> 3) & 0x1), manstate,
+						gain, boost, tfa98xx->tfa->level_cap,
+						flags0 & 0xffff, flags1 & 0xffff);
+				}
 
 				/*
 				 * start monitor thread to check IC status bit
