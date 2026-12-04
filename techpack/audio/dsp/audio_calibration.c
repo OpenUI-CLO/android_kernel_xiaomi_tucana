@@ -58,14 +58,24 @@ static struct audio_cal_info	audio_cal;
  */
 #define OPENUI_CAL(t)		BIT_ULL(t)
 #define OPENUI_CAL_ALL		(BIT_ULL(MAX_CAL_TYPES) - 1)
+/*
+ * The LSM topology types go with AFE and ADM: when the normal type has no
+ * block, afe_send_port_topology_id() falls back to AFE_LSM_TOPOLOGY_CAL_TYPE
+ * and msm_routing_get_adm_topology() looks at ADM_LSM_TOPOLOGY_CAL_TYPE
+ * first, so no_afe and no_adm would not be clean without them.
+ */
 #define OPENUI_CAL_AFE		(OPENUI_CAL(AFE_COMMON_RX_CAL_TYPE) | \
 				 OPENUI_CAL(AFE_COMMON_TX_CAL_TYPE) | \
 				 OPENUI_CAL(AFE_TOPOLOGY_CAL_TYPE) | \
-				 OPENUI_CAL(AFE_CUST_TOPOLOGY_CAL_TYPE))
+				 OPENUI_CAL(AFE_CUST_TOPOLOGY_CAL_TYPE) | \
+				 OPENUI_CAL(AFE_LSM_TOPOLOGY_CAL_TYPE))
 #define OPENUI_CAL_ADM		(OPENUI_CAL(ADM_TOPOLOGY_CAL_TYPE) | \
 				 OPENUI_CAL(ADM_CUST_TOPOLOGY_CAL_TYPE) | \
 				 OPENUI_CAL(ADM_AUDPROC_CAL_TYPE) | \
-				 OPENUI_CAL(ADM_AUDVOL_CAL_TYPE))
+				 OPENUI_CAL(ADM_AUDVOL_CAL_TYPE) | \
+				 OPENUI_CAL(ADM_LSM_TOPOLOGY_CAL_TYPE) | \
+				 OPENUI_CAL(ADM_LSM_AUDPROC_CAL_TYPE) | \
+				 OPENUI_CAL(ADM_LSM_AUDPROC_PERSISTENT_CAL_TYPE))
 #define OPENUI_CAL_ASM		(OPENUI_CAL(ASM_TOPOLOGY_CAL_TYPE) | \
 				 OPENUI_CAL(ASM_CUST_TOPOLOGY_CAL_TYPE) | \
 				 OPENUI_CAL(ASM_AUDSTRM_CAL_TYPE))
