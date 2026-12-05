@@ -1179,11 +1179,30 @@ static uint8_t is_be_dai_extproc(int be_dai)
 		return 0;
 }
 
+/*
+ * OpenUI (h4-3c3): one line per COPP when the ADSP does not take an ADM
+ * matrix map (timeout or DSP error). adm_matrix_map() returns the jiffies
+ * left (> 0) on success, so only ret < 0 is a failure.
+ */
+static void openui_matrix_map_failed(const char *where, int ret, int fedai_id,
+				     const struct route_payload *payload)
+{
+	int k;
+
+	for (k = 0; k < payload->num_copps; k++)
+		pr_err("openui: matrix map failed ret %d fe %d session %u port 0x%x copp %u top 0x%x (%s)\n",
+		       ret, fedai_id, payload->session_id,
+		       payload->port_id[k], payload->copp_idx[k],
+		       adm_get_topology_for_port_copp_idx(payload->port_id[k],
+							  payload->copp_idx[k]),
+		       where);
+}
+
 static void msm_pcm_routing_build_matrix(int fedai_id, int sess_type,
 					 int path_type, int perf_mode,
 					 uint32_t passthr_mode)
 {
-	int i, port_type, j, num_copps = 0;
+	int i, port_type, j, num_copps = 0, ret;
 	struct route_payload payload;
 
 	port_type = ((path_type == ADM_PATH_PLAYBACK ||
@@ -1223,7 +1242,17 @@ static void msm_pcm_routing_build_matrix(int fedai_id, int sess_type,
 	if (num_copps) {
 		payload.num_copps = num_copps;
 		payload.session_id = fe_dai_map[fedai_id][sess_type].strm_id;
-		adm_matrix_map(path_type, payload, perf_mode, passthr_mode);
+		ret = adm_matrix_map(path_type, payload, perf_mode,
+				     passthr_mode);
+		if (ret < 0) {
+			/*
+			 * Mixer route change or BE prepare with the FE already
+			 * running: no caller to report to; log only.
+			 */
+			openui_matrix_map_failed("build_matrix", ret, fedai_id,
+						 &payload);
+			return;
+		}
 		msm_pcm_routng_cfg_matrix_map_pp(payload, path_type, perf_mode);
 	}
 }
@@ -1324,6 +1353,7 @@ int msm_pcm_routing_reg_phy_compr_stream(int fe_id, int perf_mode,
 {
 	int i, j, session_type, path_type, port_type, topology;
 	int num_copps = 0;
+	int ret;
 	struct route_payload payload;
 	u32 channels, sample_rate;
 	u16 bit_width = 16, be_bit_width;
@@ -1493,7 +1523,19 @@ int msm_pcm_routing_reg_phy_compr_stream(int fe_id, int perf_mode,
 	if (num_copps) {
 		payload.num_copps = num_copps;
 		payload.session_id = fe_dai_map[fe_id][session_type].strm_id;
-		adm_matrix_map(path_type, payload, perf_mode, passthr_mode);
+		ret = adm_matrix_map(path_type, payload, perf_mode,
+				     passthr_mode);
+		if (ret < 0) {
+			/*
+			 * OpenUI (h4-3c3): no data path, so do not let the
+			 * stream start. COPPs stay in session_copp_map and
+			 * strm_id stays set, as after an adm_open failure:
+			 * the close that follows (dereg_phy_stream) closes them.
+			 */
+			openui_matrix_map_failed("compr", ret, fe_id, &payload);
+			mutex_unlock(&routing_lock);
+			return ret;
+		}
 		msm_pcm_routng_cfg_matrix_map_pp(payload, path_type, perf_mode);
 	}
 	mutex_unlock(&routing_lock);
@@ -1719,7 +1761,23 @@ int msm_pcm_routing_reg_phy_stream(int fedai_id, int perf_mode,
 	if (num_copps) {
 		payload.num_copps = num_copps;
 		payload.session_id = fe_dai_map[fedai_id][session_type].strm_id;
-		adm_matrix_map(path_type, payload, perf_mode, passthr_mode);
+		ret = adm_matrix_map(path_type, payload, perf_mode,
+				     passthr_mode);
+		if (ret < 0) {
+			/*
+			 * OpenUI (h4-3c3): the ADSP did not take the route
+			 * (h4-3c2: 1 s timeout with the MiSound COPP). Fail
+			 * prepare so the HAL closes the PCM (BE hw_free mutes
+			 * the amp) instead of running a stream with no data.
+			 * COPPs stay in session_copp_map and strm_id stays set,
+			 * as after an adm_open failure above: the close that
+			 * follows (dereg_phy_stream) closes them.
+			 */
+			openui_matrix_map_failed("phy_stream", ret, fedai_id,
+						 &payload);
+			mutex_unlock(&routing_lock);
+			return ret;
+		}
 		msm_pcm_routng_cfg_matrix_map_pp(payload, path_type, perf_mode);
 	}
 
