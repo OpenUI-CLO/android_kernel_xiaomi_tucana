@@ -24,6 +24,7 @@
 #include "config.h"
 #include "tfa98xx.h"
 #include "tfa.h"
+#include "tfa_dsp_fw.h"
 
  /* required for enum tfa9912_irq */
 #include "tfa98xx_tfafieldnames.h"
@@ -107,6 +108,52 @@ MODULE_PARM_DESC(pcm_no_constraint, "do not use constraints for PCM parameters\n
 static int probus_ext_dsp;
 module_param(probus_ext_dsp, int, S_IRUGO);
 MODULE_PARM_DESC(probus_ext_dsp, "ext_dsp of a device without DSP: 0=no DSP, amplifier in bypass (default), -1=as the library sets it (needs a DSP message transport)");
+
+/* Send factory Re25 from MTP to ADSP TFADSP module on start */
+static int tfa_adsp_re25 = 1;
+module_param(tfa_adsp_re25, int, S_IRUGO | S_IWUSR);
+MODULE_PARM_DESC(tfa_adsp_re25, "Send factory MTP Re25 to ADSP TFADSP on start (0=off, 1=on)");
+
+extern int send_tfa_cal_apr(void *buf, int cmd_size, bool bRead);
+extern int send_tfa_cal_in_band(void *buf, int cmd_size);
+extern int send_tfa_cal_set_bypass(void *buf, int cmd_size);
+extern int send_tfa_cal_set_tx_enable(void *buf, int cmd_size);
+
+static atomic_t tfa_algo_bypass = ATOMIC_INIT(0);
+static atomic_t tfa_algo_tx_enable = ATOMIC_INIT(0);
+
+static int tfa98xx_adsp_send_re25(struct tfa98xx *tfa98xx)
+{
+	uint8_t bytes[9];
+	int re25_mohm, dsp_val, ret;
+
+	if (!tfa98xx || !tfa98xx->tfa || !tfa98xx->tfa->is_probus_device)
+		return 0;
+	if (TFA_GET_BF(tfa98xx->tfa, MTPEX) != 1) {
+		dev_warn(&tfa98xx->i2c->dev, "MTPEX != 1: skipping Re25 to ADSP\n");
+		return -EINVAL;
+	}
+	re25_mohm = tfa_dev_mtp_get(tfa98xx->tfa, TFA_MTP_RE25);
+	if (re25_mohm <= 0)
+		return -EINVAL;
+
+	dsp_val = (re25_mohm * 65536) / 1000;
+	bytes[0] = 0x00;
+	bytes[1] = 0x81;
+	bytes[2] = 0x05;
+	bytes[3] = (uint8_t)((dsp_val >> 16) & 0xff);
+	bytes[4] = (uint8_t)((dsp_val >> 8) & 0xff);
+	bytes[5] = (uint8_t)(dsp_val & 0xff);
+	bytes[6] = bytes[3];
+	bytes[7] = bytes[4];
+	bytes[8] = bytes[5];
+
+	ret = send_tfa_cal_in_band(bytes, sizeof(bytes));
+	dev_info(&tfa98xx->i2c->dev,
+		 "TFADSP Re25=%d mOhm (0x%06x) sent in-band: ret=%d\n",
+		 re25_mohm, dsp_val, ret);
+	return ret;
+}
 
 /*
  * Output level cap of the TFA9874 while it plays without speaker protection.
@@ -286,6 +333,9 @@ static enum tfa_error tfa98xx_tfa_start(struct tfa98xx *tfa98xx,
 	 * Restore it if required
 	 */
 	tfa98xx_interrupt_enable(tfa98xx, true);
+
+	if (err == tfa_error_ok && tfa_adsp_re25)
+		tfa98xx_adsp_send_re25(tfa98xx);
 
 	return err;
 }
@@ -782,6 +832,95 @@ static ssize_t tfa98xx_dbgfs_version_read(struct file *file,
 	return ret;
 }
 
+/* Read-only TFADSP livedata via APR */
+static int tfa98xx_rpc_query(const uint8_t *cmd, int cmd_len,
+			     uint8_t *resp, int resp_len)
+{
+	int ret;
+
+	ret = send_tfa_cal_apr((void *)cmd, cmd_len, false);
+	if (ret)
+		return ret;
+	msleep(5);
+	memset(resp, 0, resp_len);
+	return send_tfa_cal_apr(resp, resp_len, true);
+}
+
+static int32_t tfa98xx_s24_be(const uint8_t *p)
+{
+	int32_t v = ((int32_t)p[0] << 16) | ((int32_t)p[1] << 8) | (int32_t)p[2];
+
+	if (v & 0x800000)
+		v -= 0x1000000;
+	return v;
+}
+
+static ssize_t tfa98xx_dbgfs_livedata_read(struct file *file,
+	char __user *user_buf, size_t count, loff_t *ppos)
+{
+	struct i2c_client *i2c = file->private_data;
+	struct tfa98xx *tfa98xx = i2c_get_clientdata(i2c);
+	static const uint8_t cmd_ver[3] = { 0x00, 0x80, 0xfe };
+	static const uint8_t cmd_re25[3] = { 0x04, 0x81, 0x85 };
+	static const uint8_t cmd_get_mt[3] = { 0x00, 0x80, 0x8b };
+	static const uint8_t mt_t22[15] = {
+		0x00, 0x80, 0x0b, 0x00, 0x00, 0x03,
+		0x22, 0x00, 0x00, /* ReT */
+		0x22, 0x00, 0x04, /* T */
+		0x22, 0x00, 0x13, /* fRes */
+	};
+	uint8_t r_ver[16], r_re25[16], r_t22[24];
+	char out[256];
+	int ret, len = 0;
+
+	if (!tfa98xx_dbgfs_ready(tfa98xx))
+		return -ENODEV;
+
+	mutex_lock(&tfa98xx->dsp_lock);
+	if (TFA_GET_BF(tfa98xx->tfa, MANSTATE) != 9) {
+		mutex_unlock(&tfa98xx->dsp_lock);
+		len = scnprintf(out, sizeof(out), "status=inactive\n");
+		return simple_read_from_buffer(user_buf, count, ppos, out, len);
+	}
+
+	ret = tfa98xx_rpc_query(cmd_ver, sizeof(cmd_ver), r_ver, sizeof(r_ver));
+	len += scnprintf(out + len, sizeof(out) - len,
+			 "ver=%u.%u.%u", r_ver[0], r_ver[1], r_ver[2]);
+	if (ret)
+		len += scnprintf(out + len, sizeof(out) - len, "(err=%d)", ret);
+
+	ret = tfa98xx_rpc_query(cmd_re25, sizeof(cmd_re25), r_re25, sizeof(r_re25));
+	len += scnprintf(out + len, sizeof(out) - len,
+			 " Re25_mOhm=%lld",
+			 ((int64_t)tfa98xx_s24_be(r_re25) * 1000LL) / 65536LL);
+	if (ret)
+		len += scnprintf(out + len, sizeof(out) - len, "(err=%d)", ret);
+
+	ret = send_tfa_cal_apr((void *)mt_t22, sizeof(mt_t22), false);
+	msleep(5);
+	if (!ret)
+		ret = tfa98xx_rpc_query(cmd_get_mt, sizeof(cmd_get_mt),
+					r_t22, sizeof(r_t22));
+	len += scnprintf(out + len, sizeof(out) - len,
+			 " ReT_mOhm=%lld T_mC=%lld fRes=%d elapsed=%d",
+			 ((int64_t)tfa98xx_s24_be(r_t22 + 3) * 1000LL) / 65536LL,
+			 ((int64_t)tfa98xx_s24_be(r_t22 + 6) * 1000LL) / 16384LL,
+			 tfa98xx_s24_be(r_t22 + 9),
+			 tfa98xx_s24_be(r_t22));
+	if (ret)
+		len += scnprintf(out + len, sizeof(out) - len, "(err=%d)", ret);
+	len += scnprintf(out + len, sizeof(out) - len, "\n");
+
+	mutex_unlock(&tfa98xx->dsp_lock);
+	return simple_read_from_buffer(user_buf, count, ppos, out, len);
+}
+
+static const struct file_operations tfa98xx_dbgfs_livedata_fops = {
+	.open = simple_open,
+	.read = tfa98xx_dbgfs_livedata_read,
+	.llseek = default_llseek,
+};
+
 static ssize_t tfa98xx_dbgfs_dsp_state_get(struct file *file,
 	char __user *user_buf, size_t count,
 	loff_t *ppos)
@@ -1112,6 +1251,8 @@ static void tfa98xx_debug_init(struct tfa98xx *tfa98xx,
 		i2c, &tfa98xx_dbgfs_fw_state_fops);
 	debugfs_create_file("rpc", S_IRUSR | S_IWUSR, tfa98xx->dbg_dir,
 		i2c, &tfa98xx_dbgfs_rpc_fops);
+	debugfs_create_file("livedata", S_IRUSR, tfa98xx->dbg_dir,
+		i2c, &tfa98xx_dbgfs_livedata_fops);
 
 	if (tfa98xx->flags & TFA98XX_FLAG_SAAM_AVAILABLE) {
 		dev_dbg(tfa98xx->dev, "Adding pga_gain debug interface\n");
@@ -1620,10 +1761,49 @@ static int tfa98xx_get_cal_ctl(struct snd_kcontrol *kcontrol,
 	return 0;
 }
 
+static int tfa98xx_get_algo_bypass(struct snd_kcontrol *kcontrol,
+				   struct snd_ctl_elem_value *ucontrol)
+{
+	ucontrol->value.integer.value[0] = atomic_read(&tfa_algo_bypass);
+	return 0;
+}
+
+static int tfa98xx_set_algo_bypass(struct snd_kcontrol *kcontrol,
+				   struct snd_ctl_elem_value *ucontrol)
+{
+	int32_t v = ucontrol->value.integer.value[0] ? 1 : 0;
+
+	atomic_set(&tfa_algo_bypass, v);
+	return send_tfa_cal_set_bypass(&v, sizeof(v));
+}
+
+static int tfa98xx_get_algo_tx_en(struct snd_kcontrol *kcontrol,
+				  struct snd_ctl_elem_value *ucontrol)
+{
+	ucontrol->value.integer.value[0] = atomic_read(&tfa_algo_tx_enable);
+	return 0;
+}
+
+static int tfa98xx_set_algo_tx_en(struct snd_kcontrol *kcontrol,
+				  struct snd_ctl_elem_value *ucontrol)
+{
+	int32_t v = ucontrol->value.integer.value[0] ? 1 : 0;
+
+	atomic_set(&tfa_algo_tx_enable, v);
+	return send_tfa_cal_set_tx_enable(&v, sizeof(v));
+}
+
+static const struct snd_kcontrol_new tfa98xx_adsp_controls[] = {
+	SOC_SINGLE_BOOL_EXT("TFA Algo Bypass", 0,
+		tfa98xx_get_algo_bypass, tfa98xx_set_algo_bypass),
+	SOC_SINGLE_BOOL_EXT("TFA TX Enable", 0,
+		tfa98xx_get_algo_tx_en, tfa98xx_set_algo_tx_en),
+};
+
 static int tfa98xx_create_controls(struct tfa98xx *tfa98xx)
 {
 	int prof, nprof, mix_index = 0;
-	int  nr_controls = 0, id = 0;
+	int  nr_controls = 0, id = 0, ret;
 	char *name;
 	struct tfa98xx_baseprofile *bprofile;
 
@@ -1753,8 +1933,12 @@ static int tfa98xx_create_controls(struct tfa98xx *tfa98xx)
 		mix_index++;
 	}
 
-	return snd_soc_add_codec_controls(tfa98xx->codec,
+	ret = snd_soc_add_codec_controls(tfa98xx->codec,
 		tfa98xx_controls, mix_index);
+	if (ret)
+		return ret;
+	return snd_soc_add_codec_controls(tfa98xx->codec,
+		tfa98xx_adsp_controls, ARRAY_SIZE(tfa98xx_adsp_controls));
 }
 
 static void *tfa98xx_devm_kstrdup(struct device *dev, char *buf)
