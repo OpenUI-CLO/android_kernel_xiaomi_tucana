@@ -227,6 +227,13 @@ void tfa_dev_read_status(struct tfa_device *tfa, int *flags0, int *flags1);
 void tfa_dev_read_level(struct tfa_device *tfa, int *ampgain, int *boost);
 
 /**
+ * Write the output level cap (tfa->level_cap) to a TFA9874 that is already
+ * running. tfa_dev_start() does it by itself.
+ *  @return tfa_error enum
+ */
+enum tfa_error tfa_dev_apply_level_cap(struct tfa_device *tfa);
+
+/**
  * This interface allows a device/type independent fine grained control of the
  * internal state of the instance.
  * Whenever a base state is requested an attempt is made to actively bring the device

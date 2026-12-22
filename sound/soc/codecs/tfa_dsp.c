@@ -3174,6 +3174,11 @@ static enum Tfa98xx_Error tfa_level_cap_apply(struct tfa_device *tfa)
 	return Tfa98xx_Error_Ok;
 }
 
+enum tfa_error tfa_dev_apply_level_cap(struct tfa_device *tfa)
+{
+	return (enum tfa_error)tfa_level_cap_apply(tfa);
+}
+
 void tfa_dev_read_level(struct tfa_device *tfa, int *ampgain, int *boost)
 {
 	*ampgain = -1;
