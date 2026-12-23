@@ -1476,6 +1476,10 @@ handle_irq:
 			break;
 		case SWRM_INTERRUPT_STATUS_CLK_STOP_FINISHED:
 			break;
+		case SWRM_INTERRUPT_STATUS_ERROR_PORT_TEST:
+			/* Bit 16: clock-stop wakeup interrupt on SWRM v1.5 */
+			dev_dbg(swrm->dev, "SWR clock-stop wakeup\n");
+			break;
 		default:
 			dev_err_ratelimited(swrm->dev,
 					"SWR unknown interrupt\n");
