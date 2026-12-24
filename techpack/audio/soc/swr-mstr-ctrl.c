@@ -94,6 +94,8 @@ enum {
 #define MAX_FIFO_RD_FAIL_RETRY 3
 
 static struct swr_mstr_ctrl *dbgswrm;
+static u32 swr_master_read(struct swr_mstr_ctrl *swrm, unsigned int reg_addr);
+static void swr_master_write(struct swr_mstr_ctrl *swrm, u16 reg_addr, u32 val);
 static struct dentry *debugfs_swrm_dent;
 static struct dentry *debugfs_peek;
 static struct dentry *debugfs_poke;
@@ -144,12 +146,14 @@ static ssize_t swrm_reg_show(char __user *ubuf, size_t count,
 	ssize_t total = 0;
 	char tmp_buf[SWR_MSTR_MAX_BUF_LEN];
 
-	if (!ubuf || !ppos)
+	if (!ubuf || !ppos || !dbgswrm)
 		return 0;
 
+	/* pdata->read is NULL when the master is on AHB; keep it awake while reading. */
+	pm_runtime_get_sync(dbgswrm->dev);
 	for (i = (((int) *ppos / BYTES_PER_LINE) + SWR_MSTR_START_REG_ADDR);
 		i <= SWR_MSTR_MAX_REG_ADDR; i += 4) {
-		reg_val = dbgswrm->read(dbgswrm->handle, i);
+		reg_val = swr_master_read(dbgswrm, i);
 		len = snprintf(tmp_buf, 25, "0x%.3x: 0x%.2x\n", i, reg_val);
 		if ((total + len) >= count - 1)
 			break;
@@ -163,6 +167,8 @@ static ssize_t swrm_reg_show(char __user *ubuf, size_t count,
 	}
 
 copy_err:
+	pm_runtime_mark_last_busy(dbgswrm->dev);
+	pm_runtime_put_autosuspend(dbgswrm->dev);
 	return total;
 }
 
@@ -219,15 +225,25 @@ static ssize_t swrm_debug_write(struct file *filp,
 		if ((param[0] <= SWR_MSTR_MAX_REG_ADDR) &&
 			(param[1] <= 0xFFFFFFFF) &&
 			(rc == 0))
-			rc = dbgswrm->write(dbgswrm->handle, param[0],
-					    param[1]);
+			{
+			pm_runtime_get_sync(dbgswrm->dev);
+			swr_master_write(dbgswrm, param[0], param[1]);
+			pm_runtime_mark_last_busy(dbgswrm->dev);
+			pm_runtime_put_autosuspend(dbgswrm->dev);
+			rc = 0;
+		}
 		else
 			rc = -EINVAL;
 	} else if (!strcmp(access_str, "swrm_peek")) {
 		/* read */
 		rc = get_parameters(lbuf, param, 1);
 		if ((param[0] <= SWR_MSTR_MAX_REG_ADDR) && (rc == 0))
-			read_data = dbgswrm->read(dbgswrm->handle, param[0]);
+			{
+			pm_runtime_get_sync(dbgswrm->dev);
+			read_data = swr_master_read(dbgswrm, param[0]);
+			pm_runtime_mark_last_busy(dbgswrm->dev);
+			pm_runtime_put_autosuspend(dbgswrm->dev);
+		}
 		else
 			rc = -EINVAL;
 	}
