@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0
 /**
 * Copyright Elliptic Labs
 * Copyright (C) 2021 XiaoMi, Inc.

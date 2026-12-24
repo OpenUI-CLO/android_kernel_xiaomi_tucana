@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0 */
 #ifndef ELLIPTIC_VERSION_H
 #define ELLIPTIC_VERSION_H
 
