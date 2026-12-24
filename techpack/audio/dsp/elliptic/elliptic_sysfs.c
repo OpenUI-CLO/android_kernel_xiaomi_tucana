@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: GPL-2.0
 #include <linux/kobject.h>
 #include <linux/sysfs.h>
 #include <linux/device.h>

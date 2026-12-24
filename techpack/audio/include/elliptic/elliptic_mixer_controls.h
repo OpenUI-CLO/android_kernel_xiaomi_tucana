@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-2.0 */
 #pragma once
 #include <sound/core.h>
 #include <sound/pcm.h>
