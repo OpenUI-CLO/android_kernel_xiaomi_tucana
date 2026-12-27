@@ -330,6 +330,8 @@ static int goodix_debugfs_init(void)
 	r_b = debugfs_create_blob("goodix_ts", 0644, NULL, &goodix_dbg.buf);
 	if (!r_b) {
 		pr_err("Debugfs create failed\n");
+		kfree(goodix_dbg.buf.data);
+		goodix_dbg.buf.data = NULL;
 		return -ENOENT;
 	}
 	goodix_dbg.dentry = r_b;
@@ -342,6 +344,8 @@ static void goodix_debugfs_exit(void)
 {
 	debugfs_remove(goodix_dbg.dentry);
 	goodix_dbg.dentry = NULL;
+	kfree(goodix_dbg.buf.data);
+	goodix_dbg.buf.data = NULL;
 	pr_info("Debugfs module exit\n");
 }
 
@@ -1033,6 +1037,8 @@ static irqreturn_t goodix_ts_threadirq_func(int irq, void *data)
 	int r;
 	struct i2c_client *client = NULL;
 
+	pm_qos_update_request(&core_data->pm_touch_req, 100);
+
 	client = to_i2c_client(ts_dev->dev);
 	i2c_set_clientdata(client, core_data);
 
@@ -1043,7 +1049,7 @@ static irqreturn_t goodix_ts_threadirq_func(int irq, void *data)
 		ts_info("device in suspend noirq, schedue to work");
 		pm_wakeup_event(&client->dev, msecs_to_jiffies(500));
 		queue_work(core_data->event_wq, &core_data->sleep_work);
-		return IRQ_HANDLED;
+		goto handled;
 	}
 
 	mutex_lock(&goodix_modules.mutex);
@@ -1055,7 +1061,7 @@ static irqreturn_t goodix_ts_threadirq_func(int irq, void *data)
 		if (r == EVT_CANCEL_IRQEVT) {
 			ts_err("enter %s EVT_CANCEL_IRQEVT \n", __func__);
 			mutex_unlock(&goodix_modules.mutex);
-			return IRQ_HANDLED;
+			goto handled;
 		}
 	}
 	mutex_unlock(&goodix_modules.mutex);
@@ -1071,6 +1077,9 @@ static irqreturn_t goodix_ts_threadirq_func(int irq, void *data)
 	}
 	/* clean irq flag */
 	ts_dev->hw_ops->write_trans(ts_dev, ts_dev->reg.coor, &irq_flag, 1);/*TS_REG_COORDS_BASE*/
+
+handled:
+	pm_qos_update_request(&core_data->pm_touch_req, PM_QOS_DEFAULT_VALUE);
 	return IRQ_HANDLED;
 }
 
@@ -1091,17 +1100,38 @@ int goodix_ts_irq_setup(struct goodix_ts_core *core_data)
 		core_data->irq = ts_bdata->irq;
 	}
 
+	/* before the IRQ: its handler updates the request */
+	core_data->pm_touch_req.type = PM_QOS_REQ_AFFINE_IRQ;
+	core_data->pm_touch_req.irq = core_data->irq;
+	pm_qos_add_request(&core_data->pm_touch_req, PM_QOS_CPU_DMA_LATENCY,
+			   PM_QOS_DEFAULT_VALUE);
+
 	ts_info("IRQ:%u,flags:%d", core_data->irq, (int)ts_bdata->irq_flags);
 	r = devm_request_threaded_irq(&core_data->pdev->dev,
 				      core_data->irq, NULL,
 				      goodix_ts_threadirq_func,
 				      ts_bdata->irq_flags | IRQF_ONESHOT,
 				      GOODIX_CORE_DRIVER_NAME, core_data);
-	if (r < 0)
+	if (r < 0) {
 		ts_err("Failed to requeset threaded irq:%d", r);
-	else
+		pm_qos_remove_request(&core_data->pm_touch_req);
+	} else {
 		atomic_set(&core_data->irq_enabled, 1);
+	}
+
 	return r;
+}
+
+/* Undo goodix_ts_irq_setup(), if it was successful */
+static void goodix_ts_irq_release(struct goodix_ts_core *core_data)
+{
+	if (!pm_qos_request_active(&core_data->pm_touch_req))
+		return;
+
+	/* free_irq() warns if the affinity notifier of pm_qos is still set */
+	goodix_ts_irq_enable(core_data, false);
+	pm_qos_remove_request(&core_data->pm_touch_req);
+	devm_free_irq(&core_data->pdev->dev, core_data->irq, core_data);
 }
 
 /**
@@ -1591,7 +1621,7 @@ static void goodix_ts_esd_work(struct work_struct *work)
 	int r = 0;
 	u8 data = GOODIX_ESD_TICK_WRITE_DATA;
 
-	if (ts_esd->esd_on == false)
+	if (!atomic_read(&ts_esd->esd_on))
 		return;
 
 	if (hw_ops->check_hw)
@@ -1619,10 +1649,8 @@ static void goodix_ts_esd_work(struct work_struct *work)
 		if (r < 0)
 			ts_err("esd init watch dog FAILED, i2c write ERROR");
 	}
-	mutex_lock(&ts_esd->esd_mutex);
-	if (ts_esd->esd_on)
+	if (atomic_read(&ts_esd->esd_on))
 		schedule_delayed_work(&ts_esd->esd_work, GOODIX_ESD_CHECK_INTERVAL * HZ);
-	mutex_unlock(&ts_esd->esd_mutex);
 }
 
 /**
@@ -1635,15 +1663,10 @@ static void goodix_ts_esd_on(struct goodix_ts_core *core)
 	if (core->ts_dev->reg.esd == 0)
 		return;
 
-	mutex_lock(&ts_esd->esd_mutex);
-	if (ts_esd->esd_on == false) {
-		ts_esd->esd_on = true;
+	if (atomic_cmpxchg(&ts_esd->esd_on, 0, 1) == 0) {
 		schedule_delayed_work(&ts_esd->esd_work, GOODIX_ESD_CHECK_INTERVAL * HZ);
-		mutex_unlock(&ts_esd->esd_mutex);
 		ts_info("Esd on");
-		return;
 	}
-	mutex_unlock(&ts_esd->esd_mutex);
 }
 
 /**
@@ -1653,15 +1676,10 @@ static void goodix_ts_esd_off(struct goodix_ts_core *core)
 {
 	struct goodix_ts_esd *ts_esd = &core->ts_esd;
 
-	mutex_lock(&ts_esd->esd_mutex);
-	if (ts_esd->esd_on == true) {
-		ts_esd->esd_on = false;
+	if (atomic_cmpxchg(&ts_esd->esd_on, 1, 0) == 1) {
 		cancel_delayed_work(&ts_esd->esd_work);
-		mutex_unlock(&ts_esd->esd_mutex);
 		ts_info("Esd off");
-		return;
 	}
-	mutex_unlock(&ts_esd->esd_mutex);
 }
 
 /**
@@ -1705,9 +1723,8 @@ int goodix_ts_esd_init(struct goodix_ts_core *core)
 	int r;
 
 	INIT_DELAYED_WORK(&ts_esd->esd_work, goodix_ts_esd_work);
-	mutex_init(&ts_esd->esd_mutex);
 	ts_esd->ts_core = core;
-	ts_esd->esd_on = false;
+	atomic_set(&ts_esd->esd_on, 0);
 	ts_esd->esd_notifier.notifier_call = goodix_esd_notifier_callback;
 	goodix_ts_register_notifier(&ts_esd->esd_notifier);
 
@@ -1728,18 +1745,36 @@ int goodix_ts_esd_init(struct goodix_ts_core *core)
 	return 0;
 }
 
+#ifdef USE_NEW_VERSION_EDGE_FILTER
+static void goodix_edge_filter_work(struct work_struct *work)
+{
+	struct goodix_ts_core *core_data =
+		container_of(to_delayed_work(work), struct goodix_ts_core,
+			     edge_filter_work);
+
+	if (atomic_read(&core_data->suspended))
+		return;
+	gtp_set_cur_value(Touch_Active_MODE, 0);
+}
+#endif
+
 /**
- * goodix_ts_suspend - Touchscreen suspend function
+ * goodix_ts_suspend_lock - Touchscreen suspend function
  * Called by PM/FB/EARLYSUSPEN module to put the device to  sleep
  */
-int goodix_ts_suspend(struct goodix_ts_core *core_data)
+int goodix_ts_suspend_lock(struct goodix_ts_core *core_data, bool lock)
 {
 	struct goodix_ext_module *ext_module;
 	struct goodix_ts_device *ts_dev = core_data->ts_dev;
 	int r = 0;
 	ts_info("Suspend start");
 
-	mutex_lock(&core_data->work_stat);
+#ifdef USE_NEW_VERSION_EDGE_FILTER
+	cancel_delayed_work(&core_data->edge_filter_work);
+#endif
+
+	if (lock)
+		mutex_lock(&core_data->work_stat);
 	if (atomic_read(&core_data->suspend_stat)) {
 		ts_info("suspended, skip");
 		goto out;
@@ -1824,17 +1859,23 @@ out:
 	sysfs_notify(&core_data->gtp_touch_dev->kobj, NULL,
 		     "touch_suspend_notify");
 
-	mutex_unlock(&core_data->work_stat);
+	if (lock)
+		mutex_unlock(&core_data->work_stat);
 
 	ts_info("Suspend end");
 	return 0;
 }
 
+int goodix_ts_suspend(struct goodix_ts_core *core_data)
+{
+	return goodix_ts_suspend_lock(core_data, true);
+}
+
 /**
- * goodix_ts_resume - Touchscreen resume function
+ * goodix_ts_resume_lock - Touchscreen resume function
  * Called by PM/FB/EARLYSUSPEN module to wakeup device
  */
-int goodix_ts_resume(struct goodix_ts_core *core_data)
+int goodix_ts_resume_lock(struct goodix_ts_core *core_data, bool lock)
 {
 	struct goodix_ext_module *ext_module;
 	struct goodix_ts_device *ts_dev = core_data->ts_dev;
@@ -1842,7 +1883,8 @@ int goodix_ts_resume(struct goodix_ts_core *core_data)
 
 	ts_info("Resume start");
 	/*goodix_ts_irq_enable(core_data, false);*/
-	mutex_lock(&core_data->work_stat);
+	if (lock)
+		mutex_lock(&core_data->work_stat);
 	if (!atomic_read(&core_data->suspend_stat)) {
 		ts_info("resumed, skip");
 		/*goodix_ts_irq_enable(core_data, true);*/
@@ -1914,17 +1956,22 @@ out:
 	sysfs_notify(&core_data->gtp_touch_dev->kobj, NULL,
 		     "touch_suspend_notify");
 
-	mutex_unlock(&core_data->work_stat);
+	if (lock)
+		mutex_unlock(&core_data->work_stat);
 
-	/* enable edge filter */
+	/* enable edge filter asynchronously instead of busy-waiting 500ms */
 #ifdef USE_NEW_VERSION_EDGE_FILTER
-	ts_info("delay 500 ms\n");
-	mdelay(500);
-	gtp_set_cur_value(Touch_Active_MODE, 0);
+	queue_delayed_work(core_data->event_wq, &core_data->edge_filter_work,
+			   msecs_to_jiffies(500));
 #endif
 
 	ts_info("Resume end");
 	return 0;
+}
+
+int goodix_ts_resume(struct goodix_ts_core *core_data)
+{
+	return goodix_ts_resume_lock(core_data, true);
 }
 
 static int goodix_bl_state_chg_callback(struct notifier_block *nb,
@@ -2692,6 +2739,13 @@ static int gtp_set_cur_value(int gtp_mode, int gtp_value)
 
 	ts_info("mode:%d, value:%d", gtp_mode, gtp_value);
 	if (gtp_mode == Touch_Fod_Enable && goodix_core_data) {
+		int suspended;
+
+		/* a suspend or a resume may be running: read it under the lock */
+		mutex_lock(&goodix_core_data->work_stat);
+		suspended = atomic_read(&goodix_core_data->suspended);
+		if (suspended)
+			goodix_ts_resume_lock(goodix_core_data, false);
 		xiaomi_touch_interfaces.touch_mode[gtp_mode][SET_CUR_VALUE] = gtp_value;
 		xiaomi_touch_interfaces.touch_mode[gtp_mode][GET_CUR_VALUE] = gtp_value;
 		goodix_core_data->fod_status = gtp_value;
@@ -2704,6 +2758,9 @@ static int gtp_set_cur_value(int gtp_mode, int gtp_value)
 			goodix_core_data->gesture_enabled = goodix_core_data->double_wakeup |
 				goodix_core_data->fod_enabled | goodix_core_data->aod_status;
 		}
+		if (suspended)
+			goodix_ts_suspend_lock(goodix_core_data, false);
+		mutex_unlock(&goodix_core_data->work_stat);
 		return 0;
 	}
 	if (gtp_mode == Touch_Aod_Enable && goodix_core_data && gtp_value >= 0) {
@@ -3085,6 +3142,9 @@ static int goodix_ts_probe(struct platform_device *pdev)
 	INIT_WORK(&core_data->resume_work, goodix_ts_resume_work);
 	INIT_WORK(&core_data->suspend_work, goodix_ts_suspend_work);
 	INIT_WORK(&core_data->sleep_work, goodix_ts_sleep_work);
+#ifdef USE_NEW_VERSION_EDGE_FILTER
+	INIT_DELAYED_WORK(&core_data->edge_filter_work, goodix_edge_filter_work);
+#endif
 	device_init_wakeup(&pdev->dev, 1);
 
 	core_data->is_usb_exist = -1;
@@ -3121,14 +3181,14 @@ static int goodix_ts_probe(struct platform_device *pdev)
 	core_data->bl_notifier.notifier_call = goodix_bl_state_chg_callback;
 	if (backlight_register_notifier(&core_data->bl_notifier) < 0) {
 		ts_err("ERROR:register bl_notifier failed\n");
-		goto out;
+		goto out_irq;
 	}
 	core_data->attrs.attrs = goodix_attr_group;
 	r = sysfs_create_group(&client->dev.kobj, &core_data->attrs);
 	if (r) {
 		ts_err("ERROR: Cannot create sysfs structure!\n");
 		r = -ENODEV;
-		goto out;
+		goto out_irq;
 	}
 
 	if (core_data->gtp_tp_class == NULL)
@@ -3142,20 +3202,20 @@ static int goodix_ts_probe(struct platform_device *pdev)
 	core_data->gtp_touch_dev = device_create(core_data->gtp_tp_class, NULL, 0x5d, core_data, "tp_dev");
 	if (IS_ERR(core_data->gtp_touch_dev)) {
 		ts_err("ERROR: Cannot create device for the sysfs!\n");
-		goto out;
+		goto out_irq;
 	}
 	dev_set_drvdata(core_data->gtp_touch_dev, core_data);
 
 	if (sysfs_create_file(&core_data->gtp_touch_dev->kobj,
 			&dev_attr_touch_suspend_notify.attr)) {
 		ts_err("Failed to create sysfs group!\n");
-		goto out;
+		goto out_irq;
 	}
 
 	if (sysfs_create_file(&core_data->gtp_touch_dev->kobj,
 				  &dev_attr_fod_test.attr)) {
 		ts_err("Failed to create fod_test sysfs group!");
-		goto out;
+		goto out_irq;
 	}
 
 	core_data->tp_selftest_proc =
@@ -3194,6 +3254,10 @@ static int goodix_ts_probe(struct platform_device *pdev)
 	ts_info("goodix_ts_probe ok");
 	return 0;
 
+out_irq:
+	/* the config thread uses core_data and sets the IRQ up */
+	wait_for_completion(&goodix_modules.core_comp);
+	goodix_ts_irq_release(core_data);
 out:
 	goodix_ts_sysfs_exit(core_data);
 	goodix_ts_power_off(core_data);
@@ -3209,6 +3273,7 @@ static int goodix_ts_remove(struct platform_device *pdev)
 	drm_unregister_client(&core_data->fb_notifier);
 #endif
 	power_supply_unreg_notifier(&core_data->power_supply_notifier);
+	goodix_ts_irq_release(core_data);
 	goodix_ts_power_off(core_data);
 	goodix_debugfs_exit();
 	goodix_ts_sysfs_exit(core_data);

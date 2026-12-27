@@ -52,6 +52,7 @@
 #include <linux/notifier.h>
 #include <linux/fb.h>
 #endif
+#include <linux/pm_qos.h>
 
 /* macros definition */
 #define GOODIX_CORE_DRIVER_NAME		"goodix_ts"
@@ -439,10 +440,9 @@ struct goodix_ts_hw_ops {
  */
 struct goodix_ts_esd {
 	struct delayed_work esd_work;
-	struct mutex esd_mutex;
 	struct notifier_block esd_notifier;
 	struct goodix_ts_core *ts_core;
-	bool esd_on;
+	atomic_t esd_on;
 };
 
 /*
@@ -534,7 +534,10 @@ struct goodix_ts_core {
 #ifdef CONFIG_TOUCHSCREEN_GOODIX_DEBUG_FS
 	struct dentry *debugfs;
 #endif
-
+	struct pm_qos_request pm_touch_req;
+#ifdef USE_NEW_VERSION_EDGE_FILTER
+	struct delayed_work edge_filter_work;
+#endif
 };
 
 struct goodix_mode_switch {

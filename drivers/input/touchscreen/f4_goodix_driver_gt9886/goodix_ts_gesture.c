@@ -656,7 +656,14 @@ static int gsx_gesture_before_suspend(struct goodix_ts_core *core_data,
 		return EVT_CONTINUE;
 	}
 
-	ret = goodix_set_suspend_func(core_data);
+	{
+		int retry = 0;
+		do {
+			ret = goodix_set_suspend_func(core_data);
+			if (ret != 0)
+				ts_err("Send doze command error, retry %d", retry + 1);
+		} while (ret != 0 && ++retry < 3);
+	}
 	if (ret != 0) {
 		ts_err("Send doze command error");
 		return 0;
