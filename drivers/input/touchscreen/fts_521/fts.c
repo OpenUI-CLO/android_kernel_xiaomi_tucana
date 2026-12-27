@@ -236,7 +236,7 @@ static ssize_t fts_fwupdate_store(struct device *dev,
 	mode[1] = 1;
 
 	/* reading out firmware upgrade parameters */
-	sscanf(buf, "%100s %d %d", path, &mode[0], &mode[1]);
+	sscanf(buf, "%99s %d %d", path, &mode[0], &mode[1]);
 	logError(1, "%s fts_fwupdate_store: mode = %s \n", tag, path);
 
 	ret = flashProcedure(path, mode[0], mode[1]);
@@ -3551,6 +3551,7 @@ static void fts_enter_pointer_event_handler(struct fts_ts_info *info,
 				info->fod_coordinate_update = true;
 				__set_bit(touchId, &info->fod_id);
 				input_report_abs(info->input_dev, ABS_MT_WIDTH_MINOR, info->fod_overlap);
+				input_report_key(info->input_dev, BTN_INFO, 1);
 			}
 		} else if (__test_and_clear_bit(touchId, &info->fod_id)) {
 			input_report_abs(info->input_dev, ABS_MT_WIDTH_MINOR, 0);
@@ -7697,7 +7698,6 @@ static int fts_probe(struct spi_device *client)
 
 	MI_TOUCH_LOGI(1, "%s %s:Probe Finished! \n", tag, __func__);
 	return OK;
-#ifdef CONFIG_FTS_TOUCH_COUNT_DUMP
 ProbeErrorExit_8:
 	proc_remove(info->tp_fw_version_proc);
 	proc_remove(info->tp_data_dump_proc);
@@ -7713,7 +7713,6 @@ ProbeErrorExit_8:
 	if (proc_created)
 		fts_proc_remove();
 	sysfs_remove_group(&client->dev.kobj, &info->attrs);
-#endif
 ProbeErrorExit_7:
 	/* [openui] fts_init_sensing() requested the IRQ for info */
 	if (info->event_dispatch_table) {
@@ -7810,10 +7809,10 @@ static int fts_remove(struct spi_device *client)
 	}
 	sysfs_remove_file(&info->fts_touch_dev->kobj,
 			  &dev_attr_touch_suspend_notify.attr);
+#endif
 	device_destroy(info->fts_tp_class, DCHIP_ID_0);
 	class_destroy(info->fts_tp_class);
 	info->fts_tp_class = NULL;
-#endif
 
 	fts_enable_reg(info, false);
 	fts_get_reg(info, false);
