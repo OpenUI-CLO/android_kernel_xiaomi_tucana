@@ -256,6 +256,15 @@
 #define DRV260X_EFFECT_TICK	2
 #define DRV260X_EFFECT_HEAVY_CLICK	5
 
+/* Envelope effects streamed to the RTP register, 5, 8 or 10 ms per sample */
+#define DRV260X_EFFECT_QUICK_RISE	10
+#define DRV260X_EFFECT_QUICK_FALL	11
+#define DRV260X_EFFECT_SLOW_RISE	12
+#define DRV260X_EFFECT_SPIN		13
+#define DRV260X_EFFECT_THUD		14
+#define DRV260X_EFFECT_POP		15
+#define DRV260X_RTP_STEP_MS		5
+
 #define DRV260X_LIGHT_CLICK_NUMBER   1
 #define DRV260X_MEDIUM_CLICK_NUMBER   2
 #define DRV260X_STRONG_CLICK_NUMBER   3
@@ -284,9 +293,16 @@ struct android_hal_stub {
 	struct workqueue_struct *wq;
 	struct work_struct haptics_play_work;
 	struct work_struct haptics_stop_work;
+	struct work_struct rtp_step_work;
 	struct mutex lock;	/* stop/play */
 	bool haptics_playing;
 	struct hrtimer stop_timer;
+	struct hrtimer rtp_timer;
+	const u8 *rtp_samples;
+	u16 rtp_len;
+	u16 rtp_idx;
+	u16 rtp_scale;
+	u16 rtp_step_ms;
 	u32 play_time_ms;
 	int duration;
 };
@@ -670,11 +686,96 @@ drv260x_parse_dt(struct device *dev, struct drv260x_data *haptics)
 }
 #endif
 
+/* Perceptual exponential curves so LRA ramps feel genuinely gradual */
+static const u8 drv260x_rtp_quick_rise[] = {
+	4, 8, 14, 24, 42, 74, 127
+};
+static const u8 drv260x_rtp_quick_fall[] = {
+	127, 74, 42, 24, 14, 8, 4
+};
+static const u8 drv260x_rtp_slow_rise[] = {
+	8, 8, 9, 9, 10, 10, 11, 12, 13, 13,
+	14, 16, 17, 19, 21, 23, 25, 27, 30, 32,
+	35, 38, 42, 45, 49, 53, 57, 61, 65, 70,
+	75, 80, 85, 91, 96, 102, 108, 114, 120, 127
+};
+static const u8 drv260x_rtp_spin[] = {
+	14, 58, 8, 22, 84, 10, 32, 118, 12
+};
+static const u8 drv260x_rtp_thud[] = {
+	127, 110, 56, 18, 0
+};
+static const u8 drv260x_rtp_pop[] = {
+	24, 127, 48, 0
+};
+
+static bool drv260x_get_rtp_envelope(int effect_id, const u8 **samples,
+				     u16 *len, u16 *step_ms)
+{
+	switch (effect_id) {
+	case DRV260X_EFFECT_QUICK_RISE:
+		*samples = drv260x_rtp_quick_rise;
+		*len = ARRAY_SIZE(drv260x_rtp_quick_rise);
+		*step_ms = 10;
+		return true;
+	case DRV260X_EFFECT_QUICK_FALL:
+		*samples = drv260x_rtp_quick_fall;
+		*len = ARRAY_SIZE(drv260x_rtp_quick_fall);
+		*step_ms = 10;
+		return true;
+	case DRV260X_EFFECT_SLOW_RISE:
+		*samples = drv260x_rtp_slow_rise;
+		*len = ARRAY_SIZE(drv260x_rtp_slow_rise);
+		*step_ms = 8;
+		return true;
+	case DRV260X_EFFECT_SPIN:
+		*samples = drv260x_rtp_spin;
+		*len = ARRAY_SIZE(drv260x_rtp_spin);
+		*step_ms = 10;
+		return true;
+	case DRV260X_EFFECT_THUD:
+		*samples = drv260x_rtp_thud;
+		*len = ARRAY_SIZE(drv260x_rtp_thud);
+		*step_ms = 5;
+		return true;
+	case DRV260X_EFFECT_POP:
+		*samples = drv260x_rtp_pop;
+		*len = ARRAY_SIZE(drv260x_rtp_pop);
+		*step_ms = 5;
+		return true;
+	default:
+		return false;
+	}
+}
+
+static u8 drv260x_scale_rtp(u8 base, u16 scale)
+{
+	u32 v;
+
+	if (base == 0)
+		return 0;
+	v = ((u32)base * (u32)scale) / 0x7FFF;
+	if (v > 0x7F)
+		v = 0x7F;
+	if (v < 0x02)
+		v = 0x02;
+	return (u8)v;
+}
+
 static int drv260x_haptics_stop(struct android_hal_stub *android)
 {
 	struct drv260x_data *haptics =
 	    container_of(android, struct drv260x_data, android);
 	int error = 0;
+
+	hrtimer_cancel(&android->rtp_timer);
+	android->rtp_samples = NULL;
+	android->rtp_len = 0;
+	android->rtp_idx = 0;
+
+	/* Restore snappy RAM-mode boost/loop-gain defaults */
+	regmap_write(haptics->regmap, DRV260X_CTRL1, 0x93);
+	regmap_write(haptics->regmap, DRV260X_FEEDBACK_CTRL, 0xe7);
 
 	pr_err("drv260x_haptics_stop motor\n");
 	error = regmap_write(haptics->regmap, DRV260X_RT_PB_IN, 0x00);
@@ -761,7 +862,36 @@ static void android_haptics_play(struct work_struct *work)
 
 		if (haptics->effect_type == FF_PERIODIC &&
 		    haptics->work_mode == DRV260X_HAPTIC_ACTIVATE_RAM_MODE) {
-			//pr_err("Start to play effect vibrating.\n");
+			const u8 *rtp_samples = NULL;
+			u16 rtp_len = 0;
+			u16 rtp_step_ms = DRV260X_RTP_STEP_MS;
+
+			if (drv260x_get_rtp_envelope(haptics->effect_id,
+						     &rtp_samples, &rtp_len,
+						     &rtp_step_ms)) {
+				u16 scale = haptics->magnitude ? haptics->magnitude : 0x5FFF;
+
+				if (scale > 0x7FFF)
+					scale = 0x7FFF;
+				/* Disable startup boost and use low loop gain so RTP ramps modulate smoothly */
+				regmap_write(haptics->regmap, DRV260X_CTRL1, 0x13);
+				regmap_write(haptics->regmap, DRV260X_FEEDBACK_CTRL, 0xe3);
+				regmap_write(haptics->regmap, MODE_REG,
+					     MODE_REAL_TIME_PLAYBACK);
+				udelay(1000);
+				android->rtp_samples = rtp_samples;
+				android->rtp_len = rtp_len;
+				android->rtp_idx = 1;
+				android->rtp_scale = scale;
+				android->rtp_step_ms = rtp_step_ms;
+				android->duration = 0;
+				regmap_write(haptics->regmap, DRV260X_RT_PB_IN,
+					     drv260x_scale_rtp(rtp_samples[0], scale));
+				hrtimer_start(&android->rtp_timer,
+					      ms_to_ktime(rtp_step_ms),
+					      HRTIMER_MODE_REL);
+				goto error_exit;
+			}
 
 			/*
 			 * [openui] upload_effect() sets effect_type and
@@ -883,12 +1013,23 @@ static void android_haptics_play(struct work_struct *work)
 
 			pr_err("drv260x play RTP vibrating. duration= %d\n",
 			       android->duration);
+			regmap_write(haptics->regmap, DRV260X_CTRL1, 0x13);
+			regmap_write(haptics->regmap, DRV260X_FEEDBACK_CTRL, 0xe3);
 			regmap_write(haptics->regmap, MODE_REG,
 				     MODE_REAL_TIME_PLAYBACK);
 
 			udelay(1000);
 
-			value = 0x3F;
+			if (haptics->amp > 0)
+				value = (unsigned char)haptics->amp;
+			else if (haptics->magnitude > 0)
+				value = (unsigned char)((127U * haptics->magnitude) / 0x7FFF);
+			else
+				value = 0x5F;
+			if (value < 0x08)
+				value = 0x08;
+			if (value > 0x7F)
+				value = 0x7F;
 
 			error = regmap_write(haptics->regmap, 0x02, value);
 			if (error) {
@@ -921,6 +1062,42 @@ static void android_haptics_play(struct work_struct *work)
 	mutex_unlock(&android->lock);
 }
 
+static void android_haptics_rtp_step(struct work_struct *work)
+{
+	struct android_hal_stub *android =
+	    container_of(work, struct android_hal_stub, rtp_step_work);
+	struct drv260x_data *haptics =
+	    container_of(android, struct drv260x_data, android);
+
+	mutex_lock(&android->lock);
+	if (android->rtp_samples && android->rtp_idx < android->rtp_len) {
+		u8 val = drv260x_scale_rtp(android->rtp_samples[android->rtp_idx++],
+					   android->rtp_scale);
+		regmap_write(haptics->regmap, DRV260X_RT_PB_IN, val);
+		hrtimer_start(&android->rtp_timer,
+			      ms_to_ktime(android->rtp_step_ms),
+			      HRTIMER_MODE_REL);
+	} else if (android->rtp_samples) {
+		android->rtp_samples = NULL;
+		android->rtp_len = 0;
+		android->rtp_idx = 0;
+		regmap_write(haptics->regmap, DRV260X_RT_PB_IN, 0x00);
+		regmap_write(haptics->regmap, MODE_REG, MODE_STANDBY);
+		regmap_write(haptics->regmap, DRV260X_CTRL1, 0x93);
+		regmap_write(haptics->regmap, DRV260X_FEEDBACK_CTRL, 0xe7);
+	}
+	mutex_unlock(&android->lock);
+}
+
+static enum hrtimer_restart android_haptics_rtp_timer(struct hrtimer *timer)
+{
+	struct android_hal_stub *android =
+	    container_of(timer, struct android_hal_stub, rtp_timer);
+
+	queue_work(android->wq, &android->rtp_step_work);
+	return HRTIMER_NORESTART;
+}
+
 static enum hrtimer_restart android_haptics_stop_timer(struct hrtimer *timer)
 {
 	struct android_hal_stub *android =
@@ -946,9 +1123,12 @@ static int android_hal_stub_init(struct drv260x_data *haptics)
 	mutex_init(&android->lock);
 	hrtimer_init(&android->stop_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
 	android->stop_timer.function = android_haptics_stop_timer;
+	hrtimer_init(&android->rtp_timer, CLOCK_MONOTONIC, HRTIMER_MODE_REL);
+	android->rtp_timer.function = android_haptics_rtp_timer;
 
 	INIT_WORK(&android->haptics_play_work, android_haptics_play);
 	INIT_WORK(&android->haptics_stop_work, android_haptics_stop);
+	INIT_WORK(&android->rtp_step_work, android_haptics_rtp_step);
 
 	return 0;
 }
@@ -957,10 +1137,17 @@ static void android_hal_stub_exit(struct drv260x_data *haptics)
 {
 	struct android_hal_stub *android = &haptics->android;
 
-	hrtimer_cancel(&android->stop_timer);
-
+	/* The play work starts both timers, the step work starts its own */
 	cancel_work_sync(&android->haptics_play_work);
+	mutex_lock(&android->lock);
+	android->rtp_samples = NULL;
+	mutex_unlock(&android->lock);
+
+	hrtimer_cancel(&android->stop_timer);
+	hrtimer_cancel(&android->rtp_timer);
+
 	cancel_work_sync(&android->haptics_stop_work);
+	cancel_work_sync(&android->rtp_step_work);
 	destroy_workqueue(android->wq);
 
 	mutex_destroy(&android->lock);
@@ -1193,6 +1380,7 @@ static int drv260x_haptics_upload_effect(struct input_dev *dev,
 		       __func__, effect->u.constant.level);
 		/*cont mode set duration */
 		android->duration = effect->replay.length;
+		pDrv2604data->magnitude = effect->u.constant.level;
 		pDrv2604data->work_mode = DRV260X_HAPTIC_ACTIVATE_RTP_MODE;
 		pDrv2604data->effect_id = DRV260X_EFFECT_COUNT_MAX;
 
@@ -1224,6 +1412,25 @@ static int drv260x_haptics_upload_effect(struct input_dev *dev,
 		if ((pDrv2604data->effect_id < 0) ||
 		    (pDrv2604data->effect_id > (DRV260X_EFFECT_COUNT_MAX - 1)))
 			return 0;
+
+		{
+			const u8 *rtp_samples = NULL;
+			u16 rtp_len = 0;
+			u16 rtp_step_ms = DRV260X_RTP_STEP_MS;
+
+			if (drv260x_get_rtp_envelope(pDrv2604data->effect_id,
+						     &rtp_samples, &rtp_len,
+						     &rtp_step_ms)) {
+				time_ms = rtp_len * rtp_step_ms;
+				data[1] = time_ms / 1000;
+				data[2] = time_ms % 1000;
+				if (copy_to_user(effect->u.periodic.custom_data,
+						 data,
+						 sizeof(s16) * CUSTOM_DATA_LEN))
+					return -EFAULT;
+				return 0;
+			}
+		}
 
 		switch (pDrv2604data->effect_id) {
 		case DRV260X_EFFECT_CLICK:
