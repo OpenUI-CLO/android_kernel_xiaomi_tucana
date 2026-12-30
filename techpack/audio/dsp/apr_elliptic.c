@@ -224,6 +224,7 @@ static int32_t process_branch_msg(uint32_t *payload, uint32_t payload_size)
 			ELLIPTIC_OBJ_ID_BRANCH_INFO);
 		copy_size = min_t(size_t, data_block->size,
 			(size_t)ELLIPTIC_BRANCH_INFO_MAX_SIZE);
+		copy_size = min_t(size_t, copy_size, payload_size);
 
 		memcpy((u8 *)data_block->buffer,
 			&payload[3], copy_size);
@@ -359,10 +360,17 @@ static int32_t process_sensorhub_msg(uint32_t *payload, uint32_t payload_size)
 	return ret;
 }
 
-int32_t elliptic_process_apr_payload(uint32_t *payload)
+int32_t elliptic_process_apr_payload(uint32_t *payload, uint32_t length)
 {
+	const uint32_t header_size = 3 * sizeof(uint32_t);
 	uint32_t payload_size = 0;
 	int32_t  ret = -1;
+
+	if (length < header_size) {
+		pr_err_ratelimited("[ELUS]: message of %u bytes is too short\n",
+			length);
+		return -EINVAL;
+	}
 
 	if (payload[0] == ELLIPTIC_ULTRASOUND_MODULE_TX) {
 		/* payload format
@@ -373,6 +381,11 @@ int32_t elliptic_process_apr_payload(uint32_t *payload)
 		*   payload[3] = US data payload starts from here
 		*/
 		payload_size = payload[2] & 0xFFFF;
+		if (payload_size > length - header_size) {
+			pr_err_ratelimited("[ELUS]: param %u says %u bytes, the message has %u\n",
+				payload[1], payload_size, length - header_size);
+			return -EINVAL;
+		}
 
 		switch (payload[1]) {
 		case ELLIPTIC_ULTRASOUND_PARAM_ID_ENGINE_VERSION:

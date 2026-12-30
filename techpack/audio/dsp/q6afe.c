@@ -659,7 +659,8 @@ static int32_t afe_callback(struct apr_client_data *data, void *priv)
 		wake_up(&this_afe.lpass_core_hw_wait);
 	} else if (data->opcode == ULTRASOUND_OPCODE) {
 		if (data->payload)
-			elliptic_process_apr_payload(data->payload);
+			elliptic_process_apr_payload(data->payload,
+						     data->payload_size);
 		else
 			pr_err("%s: ULTRASOUND_OPCODE payload is NULL\n", __func__);
 	} else if (data->payload_size) {

@@ -212,7 +212,6 @@ int elliptic_data_initialize(struct elliptic_data
 
 int elliptic_data_cleanup(struct elliptic_data *elliptic_data)
 {
-	spin_unlock(&elliptic_data->fifo_isr_spinlock);
 	kfifo_free(&elliptic_data->fifo_isr);
 	return 0;
 }
@@ -307,6 +306,10 @@ int elliptic_data_push(int deviceid,
 	fifo_result = 0;
 	if (buffer_size > ELLIPTIC_MSG_BUF_SIZE)
 		return -EINVAL;
+
+	/* the driver failed to start, but the ADSP may send all the same */
+	if (!elliptic_devices)
+		return -ENODEV;
 
 	if (data_source == ELLIPTIC_DATA_PUSH_FROM_USERSPACE) {
 		/* the copy may sleep: not under the spinlock below */
@@ -650,16 +653,19 @@ static void elliptic_driver_cleanup(int devices_to_destroy)
 		elliptic_data_io_cleanup();
 
 		for (i = 0; i < devices_to_destroy; ++i) {
-			elliptic_data_cleanup(&elliptic_devices[i].el_data);
 			elliptic_device_cleanup(
 				&elliptic_devices[i], i, elliptic_class);
+			elliptic_data_cleanup(&elliptic_devices[i].el_data);
 		}
 
 		kfree(elliptic_devices);
+		elliptic_devices = NULL;
 	}
 
-	if (elliptic_class)
+	if (elliptic_class) {
 		class_destroy(elliptic_class);
+		elliptic_class = NULL;
+	}
 
 	unregister_chrdev_region(
 		MKDEV(elliptic_major, 0), ELLIPTIC_NUM_DEVICES);
@@ -728,8 +734,10 @@ int __init elliptic_driver_init(void)
 	elliptic_major = MAJOR(device_number);
 	elliptic_class = class_create(THIS_MODULE, "chardev");
 
-	if (elliptic_class == NULL) {
+	if (IS_ERR(elliptic_class)) {
 		EL_PRINT_E("Class creation failed");
+		err = PTR_ERR(elliptic_class);
+		elliptic_class = NULL;
 		goto fail;
 	}
 
@@ -744,38 +752,45 @@ int __init elliptic_driver_init(void)
 
 	if (elliptic_devices == NULL) {
 		err = -ENOMEM;
-		goto fail;
+		goto fail_sysfs;
 	}
 
 
 	for (i = 0; i < ELLIPTIC_NUM_DEVICES; ++i) {
-		if (elliptic_device_initialize(&elliptic_devices[i], i,
-			elliptic_class)) {
-			devices_to_destroy = i;
-			goto fail;
+		/* first the data: the device can be opened once it is added */
+		err = elliptic_data_initialize(&elliptic_devices[i].el_data,
+			ELLIPTIC_DATA_FIFO_SIZE, ELLIPTIC_WAKEUP_TIMEOUT, i);
+		if (err)
+			goto fail_sysfs;
+
+		err = elliptic_device_initialize(&elliptic_devices[i], i,
+			elliptic_class);
+		if (err) {
+			elliptic_data_cleanup(&elliptic_devices[i].el_data);
+			goto fail_sysfs;
 		}
 
-		if (elliptic_data_initialize(&elliptic_devices[i].el_data,
-			ELLIPTIC_DATA_FIFO_SIZE, ELLIPTIC_WAKEUP_TIMEOUT, i)) {
-			goto fail;
-		}
+		devices_to_destroy = i + 1;
 	}
 
-	if (elliptic_data_io_initialize())
-		goto fail;
+	err = elliptic_data_io_initialize();
+	if (err)
+		goto fail_sysfs;
 
-	if (elliptic_userspace_io_driver_init())
-		goto fail;
+	err = elliptic_userspace_io_driver_init();
+	if (err)
+		goto fail_sysfs;
 
-
-	if (elliptic_userspace_ctrl_driver_init())
-		goto fail;
+	err = elliptic_userspace_ctrl_driver_init();
+	if (err)
+		goto fail_userspace_io;
 
 	wake_source = kmalloc(sizeof(struct wakeup_source), GFP_KERNEL);
 
 	if (!wake_source) {
 		EL_PRINT_E("failed to allocate wake source");
-		return -ENOMEM;
+		err = -ENOMEM;
+		goto fail_userspace_ctrl;
 	}
 
 	wakeup_source_init(wake_source, "elliptic_wake_source");
@@ -790,6 +805,12 @@ int __init elliptic_driver_init(void)
 #endif
 	return 0;
 
+fail_userspace_ctrl:
+	elliptic_userspace_ctrl_driver_exit();
+fail_userspace_io:
+	elliptic_userspace_io_driver_exit();
+fail_sysfs:
+	elliptic_cleanup_sysfs();
 fail:
 	elliptic_driver_cleanup(devices_to_destroy);
 	return err;
@@ -797,15 +818,21 @@ fail:
 
 void elliptic_driver_exit(void)
 {
+	/* elliptic_driver_init() failed and left nothing behind */
+	if (!elliptic_devices)
+		return;
+
+	/* these two use the class that elliptic_driver_cleanup() destroys */
+	elliptic_userspace_ctrl_driver_exit();
+	elliptic_userspace_io_driver_exit();
+	elliptic_cleanup_sysfs();
+	elliptic_driver_cleanup(ELLIPTIC_NUM_DEVICES);
+
 	if (wake_source) {
 		wakeup_source_trash(wake_source);
 		kfree(wake_source);
+		wake_source = NULL;
 	}
-
-	elliptic_cleanup_sysfs();
-	elliptic_driver_cleanup(ELLIPTIC_NUM_DEVICES);
-	elliptic_userspace_io_driver_exit();
-	elliptic_userspace_ctrl_driver_exit();
 }
 
 MODULE_AUTHOR("Elliptic Labs");
