@@ -292,8 +292,7 @@ int elliptic_data_push(int deviceid,
 	size_t available_space;
 	size_t space_required;
 	size_t zeros_to_pad;
-	unsigned int copied_from_user;
-	int copy_from_user_result;
+	uint8_t *user_data = NULL;
 	int err;
 	int i;
 	int i_max;
@@ -306,10 +305,17 @@ int elliptic_data_push(int deviceid,
 
 	err = 0;
 	fifo_result = 0;
-	copied_from_user = 0;
-	copy_from_user_result = 0;
 	if (buffer_size > ELLIPTIC_MSG_BUF_SIZE)
 		return -EINVAL;
+
+	if (data_source == ELLIPTIC_DATA_PUSH_FROM_USERSPACE) {
+		/* the copy may sleep: not under the spinlock below */
+		user_data = memdup_user((const char __user *)buffer,
+			buffer_size);
+		if (IS_ERR(user_data))
+			return PTR_ERR(user_data);
+		buffer = user_data;
+	}
 
 	zeros_to_pad = ELLIPTIC_MSG_BUF_SIZE - buffer_size;
 
@@ -341,29 +347,15 @@ int elliptic_data_push(int deviceid,
 				ELLIPTIC_MSG_BUF_SIZE);
 		}
 
-		if (data_source == ELLIPTIC_DATA_PUSH_FROM_KERNEL) {
-			fifo_result = kfifo_in(&elliptic_data->fifo_isr,
-				buffer, buffer_size);
+		fifo_result = kfifo_in(&elliptic_data->fifo_isr,
+			buffer, buffer_size);
 
-			if (fifo_result == 0) {
-				spin_unlock_irqrestore(
-					&elliptic_data->fifo_isr_spinlock,
-					flags);
-				continue;
-			}
-		} else if (data_source == ELLIPTIC_DATA_PUSH_FROM_USERSPACE) {
-			copy_from_user_result = kfifo_from_user(
-				&elliptic_data->fifo_isr, buffer,
-				buffer_size, &copied_from_user);
-
-			if (-EFAULT == copy_from_user_result) {
-				spin_unlock_irqrestore(
-					&elliptic_data->fifo_isr_spinlock,
-					flags);
-				continue;
-			}
+		if (fifo_result == 0) {
+			spin_unlock_irqrestore(
+				&elliptic_data->fifo_isr_spinlock,
+				flags);
+			continue;
 		}
-
 
 		if (zeros_to_pad > 0) {
 			fifo_result = kfifo_in(
@@ -391,6 +383,7 @@ int elliptic_data_push(int deviceid,
 		__pm_wakeup_event(wake_source, elliptic_data->wakeup_timeout);
 	}
 
+	kfree(user_data);
 	return err;
 }
 
@@ -453,17 +446,26 @@ static ssize_t device_read(struct file *fp, char __user *buff,
 *
 * @return number of bytes actually written
 */
-static ssize_t device_write(struct file *fp, const char *buff,
+static ssize_t device_write(struct file *fp, const char __user *buff,
 	size_t length, loff_t *ppos)
 {
 	ssize_t ret_val;
+	char *data;
 
-	ret_val = 0;
-	if ((buff != NULL) && (length != 0))
-		ret_val = elliptic_data_io_write(ELLIPTIC_ULTRASOUND_SET_PARAMS,
-			buff, length);
+	if (length == 0)
+		return 0;
+	if (length > ELLIPTIC_SET_PARAMS_SIZE * 4)
+		return -EINVAL;
 
-	return ret_val >= 0 ? (ssize_t)length : 0;
+	data = memdup_user(buff, length);
+	if (IS_ERR(data))
+		return PTR_ERR(data);
+
+	ret_val = elliptic_data_io_write(ELLIPTIC_ULTRASOUND_SET_PARAMS,
+		data, length);
+	kfree(data);
+
+	return ret_val < 0 ? ret_val : (ssize_t)length;
 }
 
 
@@ -473,8 +475,9 @@ static long device_ioctl(struct file *fp, unsigned int number,
 	struct elliptic_device *device;
 	struct elliptic_data *elliptic_data;
 	int err;
-	unsigned int mirror_tag, mirror_payload_size;
-	unsigned char *data_ptr;
+	unsigned int mirror_header[2]; /* tag, payload size */
+	unsigned char __user *data_ptr;
+	unsigned char *data;
 
 	device = (struct elliptic_device *)(fp->private_data);
 	elliptic_data = &device->el_data;
@@ -487,18 +490,25 @@ static long device_ioctl(struct file *fp, unsigned int number,
 		break;
 
 	case IOCTL_ELLIPTIC_DATA_IO_MIRROR:
-		data_ptr = (unsigned char *)param;
-		mirror_tag = *(unsigned int *)data_ptr;
-		mirror_payload_size = *((unsigned int *)data_ptr + 1);
+		data_ptr = (unsigned char __user *)param;
+		if (copy_from_user(mirror_header, data_ptr,
+			sizeof(mirror_header)))
+			return -EFAULT;
 
-		if ((mirror_tag == MIRROR_TAG) &&
-			(mirror_payload_size != 0) &&
-			(mirror_payload_size <=
+		if ((mirror_header[0] == MIRROR_TAG) &&
+			(mirror_header[1] != 0) &&
+			(mirror_header[1] <=
 			(ELLIPTIC_SET_PARAMS_SIZE * 4))) {
+
+			data = memdup_user(data_ptr + sizeof(mirror_header),
+				mirror_header[1]);
+			if (IS_ERR(data))
+				return PTR_ERR(data);
 
 			err = elliptic_data_io_write(
 				ELLIPTIC_ULTRASOUND_SET_PARAMS,
-				(data_ptr + 8), mirror_payload_size);
+				data, mirror_header[1]);
+			kfree(data);
 
 			if (err != 0) {
 				EL_PRINT_E("elliptic_data_io_write failed");
@@ -507,6 +517,7 @@ static long device_ioctl(struct file *fp, unsigned int number,
 
 		} else {
 			EL_PRINT_E("TAG or Length is not valid");
+			return -EINVAL;
 		}
 
 		break;
