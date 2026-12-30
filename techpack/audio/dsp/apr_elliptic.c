@@ -109,8 +109,7 @@ static int afe_set_parameter(int port,
 		memcpy(&set_param_v3->param_data, packed_param_data,
 			       packed_data_size);
 
-		atomic_set(elus_afe.ptr_state, 1);
-		ret = apr_send_pkt(*elus_afe.ptr_apr, (uint32_t *) set_param_v3);
+		ret = afe_ultrasound_send_pkt(set_param_v3, index);
 	} else {
 		set_param_v2_size += packed_data_size;
 		set_param_v2 = kzalloc(set_param_v2_size, GFP_KERNEL);
@@ -133,28 +132,11 @@ static int afe_set_parameter(int port,
 		memcpy(&set_param_v2->param_data, packed_param_data,
 			       packed_data_size);
 
-		atomic_set(elus_afe.ptr_state, 1);
-		ret = apr_send_pkt(*elus_afe.ptr_apr, (uint32_t *) set_param_v2);
+		ret = afe_ultrasound_send_pkt(set_param_v2, index);
 	}
-	if (ret < 0) {
-		pr_err("%s: Setting param for port %d param[0x%x]failed\n",
-			   __func__, port, param_id);
-		goto fail_cmd;
-	}
-	ret = wait_event_timeout(elus_afe.ptr_wait[index],
-		(atomic_read(elus_afe.ptr_state) == 0),
-		msecs_to_jiffies(elus_afe.timeout_ms));
-	if (!ret) {
-		pr_err("%s: wait_event timeout\n", __func__);
-		ret = -EINVAL;
-		goto fail_cmd;
-	}
-	if (atomic_read(elus_afe.ptr_status) != 0) {
-		pr_err("%s: set param cmd failed\n", __func__);
-		ret = -EINVAL;
-		goto fail_cmd;
-	}
-	ret = 0;
+	if (ret)
+		pr_err("%s: Setting param for port %d param[0x%x]failed %d\n",
+			   __func__, port, param_id, ret);
 fail_cmd:
 	pr_debug("%s param_id %x status %d\n", __func__, param_id, ret);
 	kfree(set_param_v2);
@@ -170,13 +152,13 @@ int32_t ultrasound_apr_set_parameter(int32_t port_id, uint32_t param_id,
 	int32_t  ret = 0;
 	uint32_t module_id;
 
-	pr_err("%s: port_id %x, param_id %x, module_id %x\n",
-			__func__, port_id, param_id, module_id);
-
 	if (port_id == ELLIPTIC_PORT_ID)
 		module_id = ELLIPTIC_ULTRASOUND_MODULE_TX;
 	else
 		module_id = ELLIPTIC_ULTRASOUND_MODULE_RX;
+
+	pr_debug("%s: port_id %x, param_id %x, module_id %x\n",
+			__func__, port_id, param_id, module_id);
 
 	ret = afe_set_parameter(port_id,
 		param_id, module_id,

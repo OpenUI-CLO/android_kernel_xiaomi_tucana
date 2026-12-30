@@ -30,13 +30,5 @@ int32_t elliptic_process_apr_payload(uint32_t *payload, uint32_t length);
 
 int elliptic_notify_gain_change_msg(int component_id, int gaindb);
 
-typedef struct afe_ultrasound_state {
-	atomic_t us_apr_state;
-	void **ptr_apr;
-	atomic_t *ptr_status;
-	atomic_t *ptr_state;
-	wait_queue_head_t *ptr_wait;
-	int timeout_ms;
-} afe_ultrasound_state_t;
-
-extern afe_ultrasound_state_t elus_afe;
+/* q6afe.c: takes the lock that serialises the AFE commands, may sleep */
+int afe_ultrasound_send_pkt(void *pkt, int index);

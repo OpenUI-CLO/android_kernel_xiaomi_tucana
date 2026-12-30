@@ -1801,14 +1801,19 @@ fail_idx:
 	return ret;
 }
 
-afe_ultrasound_state_t elus_afe = {
-	.ptr_apr = &this_afe.apr,
-	.ptr_status = &this_afe.status,
-	.ptr_state = &this_afe.state,
-	.ptr_wait = this_afe.wait,
-	.timeout_ms = TIMEOUT_MS,
-};
-EXPORT_SYMBOL(elus_afe);
+/*
+ * afe_ultrasound_send_pkt : send a command of the ultrasound driver and wait
+ * for its response. Returns 0 on success, negative otherwise.
+ */
+int afe_ultrasound_send_pkt(void *pkt, int index)
+{
+	if (index < 0 || index >= AFE_MAX_PORTS) {
+		pr_err("%s: Invalid index number: %d\n", __func__, index);
+		return -EINVAL;
+	}
+
+	return afe_apr_send_pkt(pkt, &this_afe.wait[index]);
+}
 
 static void afe_send_cal_spkr_prot_tx(int port_id)
 {
