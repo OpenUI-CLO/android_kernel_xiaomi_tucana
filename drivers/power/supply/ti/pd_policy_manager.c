@@ -322,7 +322,7 @@ static int usbpd_config_max_vbat(struct usbpd_pm *pdpm)
 	usbpd_check_bms_psy(pdpm);
 
 	/*
-	 * [openui] D47 (b): when the fast charge mode of the gauge cannot
+	 * [openui] When the fast charge mode of the gauge cannot
 	 * be read, take the limit without FFC (bat_volt_max, 4.40 V)
 	 * instead of keeping the last one, which could be that of FFC
 	 */

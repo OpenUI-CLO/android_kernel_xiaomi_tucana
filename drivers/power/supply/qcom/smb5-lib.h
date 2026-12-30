@@ -102,7 +102,7 @@ enum print_reason {
 #define CC_MODE_VOTER			"CC_MODE_VOTER"
 #define MAIN_FCC_VOTER			"MAIN_FCC_VOTER"
 #define BATT_VERIFY_VOTER		"BATT_VERIFY_VOTER"
-/* [openui] D47 (a): no charging while the battery is reported missing */
+/* [openui] no charging while the battery is reported missing */
 #define BATT_MISSING_VOTER		"BATT_MISSING_VOTER"
 
 #define PD_VERIFED_VOTER		"PD_VERIFED_VOTER"
@@ -547,7 +547,7 @@ struct smb_charger {
 	int			*weak_chg_icl_ua;
 	bool			pd_not_supported;
 	bool			batt_verified;
-	/* [openui] D11b: full charge current for an unverified pack */
+	/* [openui] full charge current for an unverified pack */
 	int			batt_unverify_fcc_ua;
 	bool			unverified_full_current;
 	bool			unverified_fcc_lifted;
@@ -871,7 +871,7 @@ struct smb_charger {
 	bool			slowly_charging;
 	bool			already_start_step_charge_work;
 	bool			bq_input_suspend;
-	/* [openui] D47 (a): the battery was reported missing */
+	/* [openui] the battery was reported missing */
 	bool			batt_missing_block;
 
 	/* support status support when driver probe*/

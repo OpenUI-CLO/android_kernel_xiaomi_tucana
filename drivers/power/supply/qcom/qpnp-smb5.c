@@ -2376,7 +2376,7 @@ static int smb5_batt_set_prop(struct power_supply *psy,
 		break;
 	case POWER_SUPPLY_PROP_STEP_CHARGING_ENABLED:
 		/*
-		 * [openui] D61: read only. Writing 0 dropped step charging:
+		 * [openui] Read only. Writing 0 dropped step charging:
 		 * with the pump and an authenticated pack, up to 5.9 A above
 		 * 4.19 V. The device tree sets it.
 		 */

@@ -901,7 +901,7 @@ int smblib_set_fastcharge_mode(struct smb_charger *chg, bool enable)
 		if (rc < 0 || !pval.intval)
 			enable = false;
 	}
-	/* [openui] D47 (a): no FFC while the battery is reported missing */
+	/* [openui] no FFC while the battery is reported missing */
 	if (enable && READ_ONCE(chg->batt_missing_block))
 		enable = false;
 
@@ -1462,8 +1462,8 @@ static int smblib_notifier_call(struct notifier_block *nb,
 	}
 
 	/*
-	 * [openui] D11b: the battery temperature gates the lifted limit.
-	 * D47 (a): the battery presence stops or allows charging.
+	 * [openui] The battery temperature gates the lifted limit.
+	 * The battery presence stops or allows charging.
 	 */
 	if (!strcmp(psy->desc->name, "battery") &&
 			ev == PSY_EVENT_PROP_CHANGED) {
@@ -9703,7 +9703,7 @@ check_next:
  * at mi,fcc-batt-unverify-ua (2 A). It used to be removed for good once
  * the pack was verified; now it is voted both ways from here, on each
  * change of bms and of battery. The user may lift it for a pack that is
- * not authenticated (D11b, battery/unverified_full_current, off at boot),
+ * not authenticated (battery/unverified_full_current, off at boot),
  * and only while software JEITA votes the charge current, with a profile
  * that is not the generic one of of_batterydata.c, and with the pack
  * between 15.1 and 48.0 degC: the 5.9 A row of tucana's JEITA table.
@@ -9805,7 +9805,7 @@ int smblib_set_unverified_full_current(struct smb_charger *chg, int val)
 }
 
 /*
- * [openui] D47 (a). The charger reports the battery missing when the NTC
+ * [openui] The charger reports the battery missing when the NTC
  * or ID line of the pack is open (a broken NTC, a loose connector) or its
  * terminal is gone. The gauge then gives 25 C, and step-chg drops its
  * JEITA and step charging votes, so an authenticated pack would charge
