@@ -25,17 +25,11 @@
 #include "sde_crtc.h"
 #include "sde_rm.h"
 #include "dsi_panel.h"
+#include "dsi_panel_mi.h"
 #include "sde_trace.h"
 #include <drm/drm_notifier.h>
 
 #define BL_NODE_NAME_SIZE 32
-
-enum bkl_dimming_state {
-	STATE_NONE,
-	STATE_DIM_BLOCK,
-	STATE_DIM_RESTORE,
-	STATE_ALL
-};
 
 /* Autorefresh will occur after FRAME_CNT frames. Large values are unlikely */
 #define AUTOREFRESH_MAX_FRAME_CNT 6
@@ -689,6 +683,29 @@ void sde_crtc_fod_ui_ready(struct dsi_display *display, int type, int value)
 	sysfs_notify(&display->drm_conn->kdev->kobj, NULL, "fod_ui_ready");
 }
 
+/*
+ * The layer that lights the fingerprint sensor also dims the rest of the
+ * screen, to make up for the high brightness of the panel. Leave the high
+ * brightness with the first frame without that layer: before it the screen
+ * gets dark, and after it bright, for a moment.
+ */
+static void _sde_connector_update_fod_illumination(
+		struct sde_connector *c_conn, struct dsi_display *dsi_display)
+{
+	bool illumination = c_conn->mi_dimlayer_state.mi_dimlayer_type &
+			MI_FOD_ILLUMINATION;
+	bool ended = c_conn->fod_illumination && !illumination;
+
+	c_conn->fod_illumination = illumination;
+	if (!ended || !dsi_display->panel->fod_hbm_enabled)
+		return;
+
+	sde_encoder_wait_for_event(c_conn->encoder, MSM_ENC_VBLANK);
+	if (panel_disp_param_send_lock(dsi_display->panel,
+			DISPPARAM_HBM_FOD_OFF))
+		SDE_ERROR("failed to leave the fod hbm\n");
+}
+
 int sde_connector_update_hbm(struct sde_connector *c_conn)
 {
 	struct drm_connector *connector;
@@ -727,6 +744,8 @@ int sde_connector_update_hbm(struct sde_connector *c_conn)
 	    !c_conn->encoder->crtc->state) {
 		return rc;
 	}
+
+	_sde_connector_update_fod_illumination(c_conn, dsi_display);
 
 	hbm_overlay = c_conn->mi_dimlayer_state.mi_dimlayer_type & MI_DIMLAYER_FOD_HBM_OVERLAY;
 

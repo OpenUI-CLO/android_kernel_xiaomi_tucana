@@ -343,6 +343,7 @@ enum mi_dimlayer_type {
         MI_DIMLAYER_FOD_ICON = 0x2,
         MI_DIMLAYER_AOD = 0x4,
         MI_FOD_UNLOCK_SUCCESS = 0x8,
+        MI_FOD_ILLUMINATION = 0x100, /* the frame has the light of the fingerprint sensor */
         MI_DIMLAYER_MAX,
 };
 
@@ -461,6 +462,7 @@ struct sde_connector {
 	bool last_cmd_tx_sts;
 	bool hdr_capable;
 	struct mi_dimlayer_state mi_dimlayer_state;
+	bool fod_illumination;
 };
 
 /**
