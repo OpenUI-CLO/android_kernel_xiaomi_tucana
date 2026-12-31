@@ -464,7 +464,8 @@ int dsi_bridge_disp_set_doze_backlight(struct drm_connector *connector,
 		pr_err("Invalid display/panel/drm_dev ptr\n");
 		return -EINVAL;
 	} else
-		display->drm_dev->doze_brightness = doze_backlight;
+		display->drm_dev->doze_brightness =
+			dsi_panel_set_doze_level(display, doze_backlight);
 
 	return dsi_panel_set_doze_backlight(display);
 }

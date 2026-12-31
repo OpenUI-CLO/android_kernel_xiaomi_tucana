@@ -616,6 +616,15 @@ void dsi_display_enable_event(struct drm_connector *connector,
 int dsi_display_set_backlight(struct drm_connector *connector,
 		void *display, u32 bl_lvl);
 
+/*
+ * doze_backlight takes 1 (bright), 2 (dim) or 3 (back to normal). With this bit
+ * set, the low byte is the AoD brightness of the panel, from 1 to 255.
+ */
+#define DOZE_BACKLIGHT_LEVEL	0x100
+#define DOZE_BACKLIGHT_MASK	0xff
+
+int dsi_panel_set_doze_level(struct dsi_display *display, int doze_backlight);
+
 int dsi_panel_set_doze_backlight(struct dsi_display *display);
 
 ssize_t dsi_panel_get_doze_backlight(struct dsi_display *display, char *buf);

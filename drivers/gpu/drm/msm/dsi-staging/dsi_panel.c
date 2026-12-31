@@ -821,6 +821,61 @@ error:
 	return rc;
 }
 
+#define AOD_PAGE_REG	0xfe
+#define AOD_LEVEL_PAGE	0x72
+#define AOD_LEVEL_REG	0x69
+#define AOD_LEVEL_HBM	0xff
+#define AOD_LEVEL_LBM	0x0a
+
+static void dsi_panel_write_doze_level(struct dsi_panel *panel,
+				       enum dsi_cmd_set_type type, u8 level)
+{
+	struct dsi_panel_cmd_set *set = &panel->cur_mode->priv_info->cmd_sets[type];
+	u8 page = 0;
+	u32 i;
+
+	for (i = 0; i < set->count; i++) {
+		u8 *buf = (u8 *)set->cmds[i].msg.tx_buf;
+
+		if (set->cmds[i].msg.tx_len != 2)
+			continue;
+		if (buf[0] == AOD_PAGE_REG)
+			page = buf[1];
+		else if (page == AOD_LEVEL_PAGE && buf[0] == AOD_LEVEL_REG)
+			buf[1] = level;
+	}
+}
+
+/*
+ * Put the AoD brightness in the doze commands and return the doze mode to use.
+ * Both sets get the same level, so that it survives a fingerprint read, which
+ * sends one of them again. Panels without the register only have the two modes.
+ */
+int dsi_panel_set_doze_level(struct dsi_display *display, int doze_backlight)
+{
+	struct dsi_panel *panel = display->panel;
+	u8 hbm = AOD_LEVEL_HBM, lbm = AOD_LEVEL_LBM;
+
+	if (doze_backlight & DOZE_BACKLIGHT_LEVEL) {
+		hbm = max(doze_backlight & DOZE_BACKLIGHT_MASK, 1);
+		lbm = hbm;
+		doze_backlight = hbm > AOD_LEVEL_LBM ? DOZE_BRIGHTNESS_HBM :
+						       DOZE_BRIGHTNESS_LBM;
+	} else if (doze_backlight != DOZE_BRIGHTNESS_HBM &&
+		   doze_backlight != DOZE_BRIGHTNESS_LBM) {
+		return doze_backlight;
+	}
+
+	mutex_lock(&panel->panel_lock);
+	if (panel->cur_mode && panel->cur_mode->priv_info) {
+		dsi_panel_write_doze_level(panel, DSI_CMD_SET_DOZE_HBM, hbm);
+		dsi_panel_write_doze_level(panel, DSI_CMD_SET_DOZE_LBM, lbm);
+	}
+	mutex_unlock(&panel->panel_lock);
+
+	return doze_backlight;
+}
+
 int dsi_panel_set_doze_backlight(struct dsi_display *display)
 {
 	int rc = 0;
