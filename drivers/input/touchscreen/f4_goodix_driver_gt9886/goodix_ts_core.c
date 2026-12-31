@@ -2728,6 +2728,32 @@ static int gtp_send_cur_cmd(void)
 #endif
 	return ret;
 }
+/* Change a gesture and, if the panel is off, send the new set to the controller */
+static void goodix_set_gesture(struct goodix_ts_core *core_data, int *gesture, int value)
+{
+	bool tap = core_data->aod_status || core_data->fod_enabled;
+	bool dbclk = core_data->double_wakeup;
+	bool reload;
+	int old;
+
+	mutex_lock(&core_data->work_stat);
+	old = *gesture;
+	*gesture = value;
+	reload = atomic_read(&core_data->suspended) &&
+		(tap != (core_data->aod_status || core_data->fod_enabled) ||
+		 dbclk != !!core_data->double_wakeup);
+	if (reload) {
+		*gesture = old;
+		goodix_ts_resume_lock(core_data, false);
+		*gesture = value;
+	}
+	core_data->gesture_enabled = core_data->double_wakeup || core_data->aod_status ||
+		core_data->fod_enabled;
+	if (reload)
+		goodix_ts_suspend_lock(core_data, false);
+	mutex_unlock(&core_data->work_stat);
+}
+
 static int gtp_set_cur_value(int gtp_mode, int gtp_value)
 {
 	u8 goodix_game_value = 0;
@@ -2764,12 +2790,11 @@ static int gtp_set_cur_value(int gtp_mode, int gtp_value)
 		return 0;
 	}
 	if (gtp_mode == Touch_Aod_Enable && goodix_core_data && gtp_value >= 0) {
-		goodix_core_data->aod_status = gtp_value;
-		if (goodix_core_data->fod_status == -1 || goodix_core_data->fod_status == 100)
-			goodix_core_data->gesture_enabled = goodix_core_data->double_wakeup | goodix_core_data->aod_status;
-		else
-			goodix_core_data->gesture_enabled = goodix_core_data->double_wakeup |
-				goodix_core_data->fod_status | goodix_core_data->aod_status;
+		goodix_set_gesture(goodix_core_data, &goodix_core_data->aod_status, gtp_value);
+		return 0;
+	}
+	if (gtp_mode == Touch_Doubletap_Mode && goodix_core_data) {
+		goodix_set_gesture(goodix_core_data, &goodix_core_data->double_wakeup, !!gtp_value);
 		return 0;
 	}
 
