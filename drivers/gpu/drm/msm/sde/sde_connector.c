@@ -704,6 +704,11 @@ static void _sde_connector_update_fod_illumination(
 	if (panel_disp_param_send_lock(dsi_display->panel,
 			DISPPARAM_HBM_FOD_OFF))
 		SDE_ERROR("failed to leave the fod hbm\n");
+
+	/* These panels apply it one refresh later: hold the frame until then */
+	if (dsi_display->panel->bl_config.xiaomi_f4_41_flag ||
+			dsi_display->panel->bl_config.dcs_type_ss_eb)
+		sde_encoder_wait_for_event(c_conn->encoder, MSM_ENC_VBLANK);
 }
 
 int sde_connector_update_hbm(struct sde_connector *c_conn)
