@@ -1848,7 +1848,11 @@ static int bq2597x_init_adc(struct bq2597x *bq)
 static int bq2597x_init_int_src(struct bq2597x *bq)
 {
 	int ret;
-	ret = bq2597x_set_alarm_int_mask(bq, ADC_DONE
+	/*
+	 * [openui] The chip finds the battery again each time the ADC is
+	 * switched on, which is an interrupt for every resume.
+	 */
+	ret = bq2597x_set_alarm_int_mask(bq, ADC_DONE | VBAT_INSERT
 					| BAT_OCP_ALARM | BAT_UCP_ALARM
 					| BAT_OVP_ALARM);
 	if (ret) {
@@ -2613,7 +2617,7 @@ static int bq2597x_suspend(struct device *dev)
 	bq2597x_enable_adc(bq, false);
 	bq->adc_off = true;
 	cancel_delayed_work_sync(&bq->monitor_work);
-	bq_err("Suspend successfully!");
+	bq_info("Suspend successfully!");
 
 	return 0;
 }
@@ -2656,8 +2660,10 @@ static int bq2597x_resume(struct device *dev)
 		mutex_unlock(&bq->irq_complete);
 	}
 
-	power_supply_changed(bq->fc2_psy);
-	bq_err("Resume successfully!");
+	/* [openui] on battery nothing changes here: do not wake up user space */
+	if (bq->vbus_present)
+		power_supply_changed(bq->fc2_psy);
+	bq_info("Resume successfully!");
 
 	return 0;
 }
